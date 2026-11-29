@@ -220,6 +220,9 @@ const ChapterList = ({
  * neighbours of the current slide are prefetched so paging feels instant;
  * and every slide change is reported upward so completion can mean
  * "reached the last slide" rather than "opened the page". */
+// How long a learner stays on a slide before its neighbours are fetched.
+const PREFETCH_SETTLE_MS = 400;
+
 const SlideViewer = ({
   lesson,
   onSlideViewed,
@@ -334,15 +337,22 @@ const SlideViewer = ({
   }, [index, current, slides.length, onSlideViewed]);
 
   // Prefetch the neighbours so Next/Prev render from the browser's private
-  // cache instead of waiting a full round-trip per keypress.
+  // cache instead of waiting a full round-trip per keypress, once the
+  // learner has stopped on a slide. Paging quickly used to fetch three
+  // neighbours for every slide passed, each stamped on the server
+  // (2026-11-29: a fast run through one deck sent about 20 full-size
+  // slides at once and ran the server out of memory).
   useEffect(() => {
-    [index + 1, index + 2, index - 1].forEach((i) => {
-      const s = slides[i];
-      if (!s) return;
-      const img = new Image();
-      img.crossOrigin = 'use-credentials';
-      img.src = slideImageUrl(moduleId, s.number, 'lg');
-    });
+    const timer = window.setTimeout(() => {
+      [index + 1, index + 2, index - 1].forEach((i) => {
+        const s = slides[i];
+        if (!s) return;
+        const img = new Image();
+        img.crossOrigin = 'use-credentials';
+        img.src = slideImageUrl(moduleId, s.number, 'lg');
+      });
+    }, PREFETCH_SETTLE_MS);
+    return () => window.clearTimeout(timer);
   }, [index, slides, moduleId]);
 
   useEffect(() => {
