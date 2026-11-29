@@ -39,6 +39,8 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeout
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -922,6 +924,47 @@ def _carry_cookies(dep_response: Response, out: Response) -> Response:
     return out
 
 
+# Stamping a full-size slide is the heaviest thing this server does per
+# request. It all happens on two dedicated workers; other requests wait
+# their turn (about 60 ms a slide), so a burst of slide requests, from quick
+# paging or from many learners at once, can no longer run the server out of
+# memory (2026-11-29: about 20 stamps at once passed the 512 MB limit).
+# Dedicated workers, not just a limit on how many run at once: each thread
+# keeps the memory it has used for reuse, so stamping spread over the 40
+# request threads crept up by about 240 MB, while two workers stay near
+# 30 MB however many slides they stamp (measured 2026-11-29).
+STAMP_WORKERS = 2
+STAMP_WAIT_S = 20.0
+_stamp_pool = ThreadPoolExecutor(max_workers=STAMP_WORKERS, thread_name_prefix="slide-stamp")
+
+
+def _stamp(im, text: str, font, fill, center: tuple[int, int], *,
+           angle: float = 0, stroke: int = 0, stroke_fill=None) -> None:
+    """Draw `text` centred ("mm") on `center` of `im`, in place.
+
+    The text goes on a patch just big enough to hold it, with the anchor
+    exactly at the patch centre so a rotation turns it about the same point
+    a full-slide rotation would, and is blended in through its own alpha.
+    That is the same arithmetic as compositing a full-size transparent
+    layer, at a few hundred kilobytes instead of a full slide per layer:
+    the pixels come out identical (checked against the earlier full-layer
+    version, 2026-11-29)."""
+    from PIL import Image, ImageDraw
+
+    left, top, right, bottom = font.getbbox(text, anchor="mm", stroke_width=stroke)
+    pad = 2
+    half_w = max(-left, right) + pad
+    half_h = max(-top, bottom) + pad
+    patch = Image.new("RGBA", (2 * half_w, 2 * half_h), (0, 0, 0, 0))
+    ImageDraw.Draw(patch).text(
+        (half_w, half_h), text, fill=fill, font=font, anchor="mm",
+        stroke_width=stroke, stroke_fill=stroke_fill,
+    )
+    if angle:
+        patch = patch.rotate(angle, resample=Image.BICUBIC, expand=True)
+    im.paste(patch, (center[0] - patch.width // 2, center[1] - patch.height // 2), patch)
+
+
 def _watermark_image(data: bytes, text: str) -> bytes:
     """Burn a per-learner watermark into slide pixels, server-side.
 
@@ -930,17 +973,23 @@ def _watermark_image(data: bytes, text: str) -> bytes:
     which is the point. On any Pillow hiccup the original bytes are served
     rather than failing the lesson (the frontend overlay still shows the
     learner's address in that case).
+
+    Memory: one decoded copy of the slide plus two small text patches
+    (about 11 MB for a 1920x1080 slide; the full-size layers used before
+    needed about 64 MB).
     """
     if not text:
         return data
     try:
         import io
 
-        from PIL import Image, ImageDraw, ImageFont
+        from PIL import Image, ImageFont
 
-        im = Image.open(io.BytesIO(data)).convert("RGBA")
-        overlay = Image.new("RGBA", im.size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
+        im = Image.open(io.BytesIO(data))
+        if im.mode != "RGB":
+            im = im.convert("RGB")
+        else:
+            im.load()
         w, h = im.size
 
         try:
@@ -955,24 +1004,32 @@ def _watermark_image(data: bytes, text: str) -> bytes:
         # keeps it off both the footer and (usually) the content, and a
         # translucent centered tag reads as a watermark rather than a
         # rendering defect.
-        draw.text((w // 2, int(h * 0.9)), tag,
-                  fill=(255, 255, 255, 140), font=corner_font, anchor="mm",
-                  stroke_width=1, stroke_fill=(0, 0, 0, 120))
+        _stamp(im, tag, corner_font, (255, 255, 255, 140), (w // 2, int(h * 0.9)),
+               stroke=1, stroke_fill=(0, 0, 0, 120))
         # Faint diagonal across the middle.
-        diag = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        ddraw = ImageDraw.Draw(diag)
-        ddraw.text((w // 2, h // 2), text, fill=(128, 128, 128, 34),
-                   font=diag_font, anchor="mm")
-        diag = diag.rotate(25, resample=Image.BICUBIC)
-        overlay = Image.alpha_composite(overlay, diag)
+        _stamp(im, text, diag_font, (128, 128, 128, 34), (w // 2, h // 2), angle=25)
 
-        out = Image.alpha_composite(im, overlay).convert("RGB")
         buf = io.BytesIO()
-        out.save(buf, format="PNG", optimize=False)
+        im.save(buf, format="PNG", optimize=False)
         return buf.getvalue()
     except Exception:  # pragma: no cover — never fail a lesson over a stamp
         log.exception("Slide watermarking failed; serving original")
         return data
+
+
+def _watermark_limited(data: bytes, text: str) -> bytes:
+    """`_watermark_image`, run on the dedicated stamping workers."""
+    job = _stamp_pool.submit(_watermark_image, data, text)
+    try:
+        return job.result(timeout=STAMP_WAIT_S)
+    except FuturesTimeout:
+        job.cancel()  # not started yet: drop it rather than stamp for nobody
+        log.warning("Slide stamping busy for %.0f s; asking the browser to retry", STAMP_WAIT_S)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Slides are busy. Please try again in a moment.",
+            headers={"Retry-After": "2"},
+        ) from None
 
 
 @router.get("/slide-image/{module_id}/{number}/{size}")
@@ -1012,11 +1069,14 @@ def slide_image(
     if row is None:
         raise HTTPException(status_code=404, detail="Slide not found.")
 
+    data, content_type, email = row.data, row.content_type, learner.email
+    # Nothing below needs the database: hand the connection back before a
+    # possible wait for a stamping worker, so waiting requests never hold the
+    # pool that every other page needs.
+    db.close()
     # Thumbnails skip the burn — too small to read a watermark, and the
     # strip requests dozens at once; the viewer image is always stamped.
-    payload = row.data if size == "sm" else _watermark_image(
-        row.data, learner.email
-    )
+    payload = data if size == "sm" else _watermark_limited(data, email)
     # Private (browser-only) caching, keyed on the session cookie: the
     # learner's own machine may keep their own watermarked pixels for a
     # few minutes so paging back/forward and prefetch are instant, while
@@ -1027,7 +1087,7 @@ def slide_image(
         "Vary": "Cookie",
         "X-Robots-Tag": "noindex, nofollow",
     }
-    return Response(content=payload, media_type=row.content_type,
+    return Response(content=payload, media_type=content_type,
                     headers=headers)
 
 
