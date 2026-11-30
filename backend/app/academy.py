@@ -541,6 +541,13 @@ def slide_totals(db: Session, module_ids: list[int]) -> dict[int, int]:
     return {mid: n for mid, n in rows}
 
 
+def seconds_needed(lesson: Lesson) -> int:
+    """Seconds of a timed lesson that must be watched to complete it (0: untimed)."""
+    if not lesson.duration_s or lesson.duration_s <= 0:
+        return 0
+    return math.floor(lesson.duration_s * COMPLETION_RATIO)
+
+
 def lesson_is_complete(
     lesson: Lesson, prog: LessonProgress | None, slide_total: int | None = None
 ) -> bool:
@@ -558,7 +565,7 @@ def lesson_is_complete(
     if lesson.duration_s <= 0:
         # Other non-timed lessons (labs, readings) complete on first open.
         return prog.watched_s > 0
-    return prog.watched_s >= math.floor(lesson.duration_s * COMPLETION_RATIO)
+    return prog.watched_s >= seconds_needed(lesson)
 
 
 # -----------------------------------------------------------------------------
