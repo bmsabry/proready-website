@@ -709,6 +709,9 @@ def lesson_detail(
             "position_s": _resume_position(lesson, prog),
             "watched_s": prog.watched_s if prog else 0,
             "completed": svc.lesson_is_complete(lesson, prog, len(slides)),
+            # How much of a video must play before it counts as complete:
+            # the page shows the learner how much is left.
+            "needed_s": svc.seconds_needed(lesson) if lesson.kind == "video" else 0,
         },
         "chapters": [
             {

@@ -22,6 +22,7 @@ import {
   slideImageUrl,
   slideVideoUrl,
 } from '../../lib/academyApi';
+import { PlayCredit } from '../../lib/playCredit';
 
 /* Lesson player.
  *
@@ -32,10 +33,24 @@ import {
  * deters redistribution once a recording leaves the building.
  *
  * Progress is reported on a 15s heartbeat rather than continuously. The API
- * clamps each beat to 60s of credit, so a tab left open in the background
- * cannot fabricate completion. */
+ * clamps each beat to 60s of credit. A lecture earns credit for the seconds
+ * of the recording that actually play, read from the player (playCredit.ts):
+ * any speed counts, pauses and jumps do not, so a page left open cannot
+ * fabricate completion. Only if the player's script is blocked does the page
+ * fall back to counting time with the lecture in front of the learner. */
 
 const HEARTBEAT_MS = 15000;
+// The most one heartbeat may report; the API clamps to the same.
+const MAX_BEAT_CREDIT_S = 60;
+
+// "About 12 min to go": how much more of the lecture has to play before it
+// counts as complete, so nobody is left guessing why it isn't ticked yet.
+const lectureLeft = (neededS: number, watchedS: number) => {
+  const left = Math.max(0, neededS - watchedS);
+  if (left <= 0) return 'Saving your progress…';
+  const minutes = Math.ceil(left / 60);
+  return `Marked complete once you have watched most of the lecture: about ${minutes} min to go`;
+};
 
 const Watermark = ({ text }: { text: string }) =>
   text ? (
@@ -79,7 +94,11 @@ const STREAM_SDK = 'https://embed.cloudflarestream.com/embed/sdk.latest.js';
 
 const useStreamPlayer = (
   iframeRef: React.RefObject<HTMLIFrameElement>,
-  enabled: boolean
+  enabled: boolean,
+  // Lecture credit: every playhead reading goes here (see playCredit.ts).
+  creditRef?: React.MutableRefObject<PlayCredit>,
+  // Called when the recording plays to its end.
+  endedRef?: React.MutableRefObject<(() => void) | null>
 ) => {
   const playerRef = useRef<any>(null);
   const [current, setCurrent] = useState(0);
@@ -97,9 +116,17 @@ const useStreamPlayer = (
       try {
         const player = w.Stream(el);
         playerRef.current = player;
-        player.addEventListener('timeupdate', () =>
-          setCurrent(player.currentTime || 0)
-        );
+        // A new player (first load, or reloaded at an offset) starts a fresh
+        // run: its first reading must not count as a step from the old one.
+        creditRef?.current.jump();
+        if (creditRef) creditRef.current.attached = true;
+        player.addEventListener('timeupdate', () => {
+          const t = Number(player.currentTime) || 0;
+          setCurrent(t);
+          creditRef?.current.tick(t);
+        });
+        player.addEventListener('seeking', () => creditRef?.current.jump());
+        player.addEventListener('ended', () => endedRef?.current?.());
       } catch {
         playerRef.current = null;
       }
@@ -127,7 +154,7 @@ const useStreamPlayer = (
       frame?.removeEventListener('load', attach);
       tag?.removeEventListener('load', attach);
     };
-  }, [iframeRef, enabled]);
+  }, [iframeRef, enabled, creditRef, endedRef]);
 
   const seek = useCallback(
     (seconds: number) => {
@@ -139,6 +166,8 @@ const useStreamPlayer = (
       // real duration before trusting the in-place seek.
       const ready =
         player && Number.isFinite(player.duration) && player.duration > 0;
+      // A chapter click is a jump, not watching: it earns no credit.
+      creditRef?.current.jump();
       if (ready) {
         try {
           player.currentTime = seconds;
@@ -156,7 +185,7 @@ const useStreamPlayer = (
       el.src = `${base}?startTime=${Math.floor(seconds)}s&autoplay=true`;
       setCurrent(seconds);
     },
-    [iframeRef]
+    [iframeRef, creditRef]
   );
 
   return { seek, current };
@@ -588,6 +617,14 @@ const Lesson: React.FC = () => {
   const [completed, setCompleted] = useState(false);
 
   const lastBeat = useRef<number>(Date.now());
+  // Video lessons: seconds of the recording actually played, fed by the
+  // player (see playCredit.ts), and what the server has counted so far.
+  const creditRef = useRef(new PlayCredit());
+  const endedRef = useRef<(() => void) | null>(null);
+  const playheadRef = useRef(0);
+  const sentPositionRef = useRef(-1);
+  const videoBeatBusy = useRef(false);
+  const [watched, setWatched] = useState(0);
   // For deck lessons: the furthest slide number reached this session.
   // Reported as position_s so the server can mark the deck complete only
   // when the LAST slide has actually been reached.
@@ -598,8 +635,11 @@ const Lesson: React.FC = () => {
   const videoFrame = useRef<HTMLIFrameElement>(null);
   const { seek, current: playhead } = useStreamPlayer(
     videoFrame,
-    lesson?.kind === 'video' && !!lesson.playback
+    lesson?.kind === 'video' && !!lesson.playback,
+    creditRef,
+    endedRef
   );
+  playheadRef.current = playhead;
 
   usePageMeta(lesson?.title || 'Lesson', 'ProReadyEngineer course lesson.', {
     noindex: true,
@@ -630,6 +670,9 @@ const Lesson: React.FC = () => {
         }
         setLesson(data);
         setCompleted(data.progress.completed);
+        setWatched(data.progress.watched_s || 0);
+        creditRef.current = new PlayCredit();
+        sentPositionRef.current = -1;
         maxSlideRef.current =
           data.kind === 'slides' ? data.progress.position_s || 0 : 0;
       } catch (err) {
@@ -665,6 +708,34 @@ const Lesson: React.FC = () => {
     const now = Date.now();
     const delta = Math.round((now - lastBeat.current) / 1000);
     lastBeat.current = now;
+    // A video whose player reports its playhead earns what it actually
+    // played, at any speed; a pause or a jump earns nothing. Backlog beyond
+    // one beat's allowance (a throttled background tab) goes in follow-up
+    // beats rather than being lost to the server's 60 s cap.
+    if (lesson.kind === 'video' && creditRef.current.live) {
+      if (videoBeatBusy.current) return;
+      videoBeatBusy.current = true;
+      try {
+        for (let round = 0; round < 4; round += 1) {
+          const credit = creditRef.current.take(MAX_BEAT_CREDIT_S);
+          const position = Math.floor(playheadRef.current);
+          if (credit <= 0 && position === sentPositionRef.current) return;
+          try {
+            const res = await academy.heartbeat(lesson.id, position, credit);
+            sentPositionRef.current = position;
+            setWatched(res.watched_s);
+            if (res.completed) setCompleted(true);
+          } catch {
+            creditRef.current.giveBack(credit); // kept for the next beat
+            return;
+          }
+          if (creditRef.current.waiting < MAX_BEAT_CREDIT_S) return;
+        }
+      } finally {
+        videoBeatBusy.current = false;
+      }
+      return;
+    }
     // Decks report the furthest slide as position; a zero-delta beat is
     // still worth sending there (it can carry the finish). Everything else
     // keeps the original time-based behavior.
@@ -675,6 +746,7 @@ const Lesson: React.FC = () => {
         : lesson.progress.position_s + delta;
     try {
       const res = await academy.heartbeat(lesson.id, position, Math.max(delta, 0));
+      if (lesson.kind === 'video') setWatched(res.watched_s);
       if (res.completed) setCompleted(true);
     } catch {
       /* a dropped beat is not worth interrupting the lesson for */
@@ -719,12 +791,22 @@ const Lesson: React.FC = () => {
   useEffect(() => {
     if (!lesson) return;
     lastBeat.current = Date.now();
+    // The recording reaching its end reports at once: the last stretch
+    // should not wait for the next tick to mark the lecture complete.
+    endedRef.current = () => void beat();
     const timer = window.setInterval(() => {
-      // Only credit time while the tab is actually in front of the learner.
-      if (document.visibilityState === 'visible') beat();
+      // Played video counts wherever the tab is (it is real playback);
+      // clock time only while the tab is in front of the learner.
+      const played = lesson.kind === 'video' && creditRef.current.live;
+      if (played || document.visibilityState === 'visible') beat();
       else lastBeat.current = Date.now();
     }, HEARTBEAT_MS);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      endedRef.current = null;
+      // Leaving the lecture: report what was played since the last tick.
+      if (lesson.kind === 'video' && creditRef.current.live) void beat();
+    };
   }, [lesson, beat]);
 
   if (loading) {
@@ -949,6 +1031,10 @@ const Lesson: React.FC = () => {
             {completed ? (
               <span className="inline-flex items-center gap-2 text-cyan-400">
                 <Check className="w-4 h-4" aria-hidden="true" /> Complete
+              </span>
+            ) : lesson.kind === 'video' && lesson.progress.needed_s ? (
+              <span className="text-slate-500">
+                {lectureLeft(lesson.progress.needed_s, watched)}
               </span>
             ) : (
               <span className="text-slate-500">Progress saves as you go</span>
