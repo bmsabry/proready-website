@@ -187,7 +187,14 @@ export type LessonDetail = {
   module: { id: number | null; code: string; title: string; product_code: string };
   playback: { hls: string; dash: string; thumbnail: string; iframe: string; expires_in: number } | null;
   video_pending: boolean;
-  progress: { position_s: number; watched_s: number; completed: boolean };
+  progress: {
+    position_s: number;
+    watched_s: number;
+    completed: boolean;
+    // Video lessons: seconds of the recording that must play before the
+    // lesson counts as complete (0 when there is nothing to time).
+    needed_s?: number;
+  };
   chapters: { title: string; start_s: number; end_s: number; slides: number[] }[];
   slides: SlideMeta[];
   prev_lesson_id: number | null;
