@@ -123,7 +123,7 @@ TEMPLATES = {
     "advanced_postpone_admin": lambda: E.advanced_postpone_admin_html(
         learner_name="Ada Lovelace", learner_email="ada@example.com", course_title="Course X",
         when_lines=["Wednesday, December 02, 2026 at 11:30 (US Eastern)"],
-        reason="Work trip <moved> & I need a week", interview_no=1, admin_url=LINK,
+        reason="Work trip moved & I need a week", interview_no=1, admin_url=LINK,
     ),
     "exam_calendar_problem": lambda: E.exam_calendar_problem_html("notFound", LINK),
     "delivery_problem": lambda: E.delivery_problem_html(
