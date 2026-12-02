@@ -598,6 +598,28 @@ def booking_slots(
     }
 
 
+class PostponeIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/advanced/{code}/postpone")
+def request_postponement(
+    code: str,
+    body: PostponeIn,
+    db: Session = Depends(get_db),
+    learner: Learner = Depends(require_learner),
+) -> dict:
+    """The booked candidate asks for a different time. The booking stands
+    until the instructor moves it or releases it; he is alerted."""
+    product = _product_or_404(db, code)
+    row = _advanced_row(db, learner, code)
+    try:
+        adv.request_postponement(db, learner, product, row, body.reason)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return certification_payload(db, learner, product)["advanced"]
+
+
 class BookIn(BaseModel):
     start: datetime
     timezone: str = Field(default="", max_length=64)
