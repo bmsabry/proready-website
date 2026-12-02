@@ -14,7 +14,10 @@
   POST /api/admin/academy/certification/comp                    comp a candidate
   POST /api/admin/academy/certification/advanced/{id}/schedule
   POST /api/admin/academy/certification/advanced/{id}/outcome   pass|retake|fail
-  POST /api/admin/academy/certification/advanced/{id}/reopen
+  POST /api/admin/academy/certification/advanced/{id}/reopen     release the
+                                                                  booked time;
+                                                                  candidate is
+                                                                  emailed
   POST /api/admin/academy/certification/advanced/{id}/reset-exam
   POST /api/admin/academy/certification/advanced/{id}/award-pass written exam
                                                                   passed without
@@ -93,6 +96,8 @@ def _waiting_reason(row: AdvancedCertification, now: datetime) -> str:
         return "Fee-waiver request: decide"
     if row.status == "slots_proposed":
         return "Interview windows proposed: confirm one"
+    if row.status == "scheduled" and row.postpone_requested_at:
+        return "Asked for a new interview time: move or release it"
     if row.status == "scheduled" and row.scheduled_at and svc._aware(row.scheduled_at) <= now:
         return "Interview time has passed: record the outcome"
     return ""
@@ -498,11 +503,20 @@ def outcome(
     return out
 
 
+class ReleaseIn(BaseModel):
+    # Optional message to the candidate; it goes into their email.
+    note: str = Field(default="", max_length=2000)
+
+
 @router.post("/advanced/{row_id}/reopen")
-def reopen(row_id: int, db: Session = Depends(get_db), _: str = Depends(require_admin)) -> dict:
-    row, _learner, _product = _row(db, row_id)
+def reopen(
+    row_id: int, body: ReleaseIn | None = None,
+    db: Session = Depends(get_db), _: str = Depends(require_admin),
+) -> dict:
+    """Release the booked time; the candidate is emailed to choose a new one."""
+    row, learner, product = _row(db, row_id)
     try:
-        adv.reopen_scheduling(db, row)
+        adv.reopen_scheduling(db, row, learner, product, body.note if body else "")
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return adv.admin_out(db, row)
