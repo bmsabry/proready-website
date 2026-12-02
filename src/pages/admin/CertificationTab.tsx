@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api, API_BASE, reportError, type Course } from './lib';
 import { ConfirmButton, EmptyState, Kpi, Notice } from './ui';
+import { OralBankCard, OralExamScreen, OralRecordLine, type OralSummary } from './OralExam';
 
 /* Certification tab — the one place the instructor-examined tier is decided.
  *
@@ -80,6 +81,8 @@ export type Candidate = {
   exam_log?: ExamLogEntry[];
   // Set when you awarded the written examination (no graded paper).
   exam_pass_awarded?: { at: string; by: string; reason: string } | null;
+  // The interview records kept on the examiner's screen, oldest first.
+  oral?: OralSummary[];
   created_at: string;
 };
 
@@ -322,6 +325,8 @@ export default function CertificationTab({
       </div>
 
       <SettingsCard data={data} busy={busy} run={run} />
+
+      <OralBankCard productCode={productCode} onAuthError={onAuthError} />
 
       <section>
         <h3 className="text-base font-semibold text-white flex items-center gap-2 mb-3">
@@ -619,6 +624,7 @@ export function CandidateCard({
   const [message, setMessage] = useState('');
   const [moveTo, setMoveTo] = useState('');
   const [awardReason, setAwardReason] = useState('');
+  const [interview, setInterview] = useState(false);
   const key = `cand-${c.id}`;
   // A deferred fee keeps the interview locked until it is paid or waived.
   const canSchedule =
@@ -979,6 +985,35 @@ export function CandidateCard({
                 </button>
               </div>
             </div>
+          )}
+
+          {(c.status === 'scheduled' || (c.oral?.length ?? 0) > 0) && (
+            <div className="rounded-lg border border-emerald-500/30 p-3 space-y-2">
+              <div className="text-xs uppercase tracking-wider text-slate-400">Oral examination</div>
+              {(c.oral ?? []).map((s) => (
+                <div key={s.id} className="text-xs text-slate-300">
+                  <OralRecordLine s={s} />
+                </div>
+              ))}
+              <button type="button" className="btn-primary text-xs py-1.5 px-3" onClick={() => setInterview(true)}>
+                {c.status === 'scheduled' ? 'Open the interviewer screen' : 'View the interview record'}
+              </button>
+              {c.status === 'scheduled' && (
+                <div className="text-xs text-slate-400">
+                  Large-type questions to read on the call, scoring and notes saved on this candidate; its last step
+                  records the outcome and, on a pass, issues the signed certificate.
+                </div>
+              )}
+            </div>
+          )}
+          {interview && (
+            <OralExamScreen
+              rowId={c.id}
+              onClose={() => {
+                setInterview(false);
+                void run(key, async () => undefined, 'Interview record saved.');
+              }}
+            />
           )}
 
           {c.status === 'scheduled' && (
