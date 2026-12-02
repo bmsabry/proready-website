@@ -1270,6 +1270,13 @@ class AdvancedCertification(Base):
     calendar_event_id: Mapped[str] = mapped_column(String(256), default="")
     booked_via: Mapped[str] = mapped_column(String(16), default="")
 
+    # The candidate asked for a different interview time (2026-12): when,
+    # and why. Cleared when the instructor moves the booking or releases it.
+    postpone_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    postpone_reason: Mapped[str] = mapped_column(Text, default="")
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
