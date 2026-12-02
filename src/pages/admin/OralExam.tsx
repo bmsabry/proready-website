@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronRight, MessagesSquare } from 'lucide-react';
 import { api, AuthError } from './lib';
 import { Notice } from './ui';
@@ -130,6 +131,15 @@ export function OralExamScreen({ rowId, onClose }: { rowId: number; onClose: () 
   const noteRef = useRef<HTMLTextAreaElement>(null);
 
   const locked = !!data && (!data.writable || !!data.record?.locked);
+
+  // The page behind stays still while the screen is open.
+  useEffect(() => {
+    const before = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = before;
+    };
+  }, []);
 
   useEffect(() => {
     api<RecordResponse>(`/api/admin/academy/oral/record/${rowId}`)
@@ -356,17 +366,20 @@ export function OralExamScreen({ rowId, onClose }: { rowId: number; onClose: () 
   }
 
   const fs = (px: number) => ({ fontSize: `${Math.round(px * k)}px` });
-  const shell = 'fixed inset-0 z-[100] overflow-y-auto';
+  // Rendered into <body> (a portal) so no transformed ancestor in the admin
+  // layout can trap the full-screen overlay inside its own box.
+  const shell = 'fixed inset-0 z-[1000] overflow-y-auto';
+  const portal = (node: React.ReactNode) => createPortal(node, document.body);
   const shellStyle: React.CSSProperties = { background: '#0f1114', color: '#f3f0e8', fontFamily: '"Atkinson Hyperlegible", system-ui, sans-serif' };
 
   if (!data) {
-    return (
+    return portal(
       <div className={shell} style={shellStyle}>
         <div className="p-8 text-lg">
           {error ? <Notice kind="error">{error}</Notice> : 'Opening the interview…'}
           <button className="btn-secondary mt-4" onClick={onClose}>Close</button>
         </div>
-      </div>
+      </div>,
     );
   }
 
@@ -376,7 +389,7 @@ export function OralExamScreen({ rowId, onClose }: { rowId: number; onClose: () 
   const scheduled = cand.status === 'scheduled';
   const btn = 'rounded-lg border border-[#2a2f37] bg-[#171a1f] px-3 min-h-[40px] text-[15px] hover:border-slate-500';
 
-  return (
+  return portal(
     <div className={shell} style={shellStyle} role="dialog" aria-label="Oral examination">
       <div className="sticky top-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-2 px-[3vw] py-2 border-b border-[#2a2f37]" style={{ background: '#0f1114' }}>
         <span className="font-bold text-[16px]">
@@ -649,7 +662,7 @@ export function OralExamScreen({ rowId, onClose }: { rowId: number; onClose: () 
           )}
         </div>
       )}
-    </div>
+    </div>,
   );
 }
 
