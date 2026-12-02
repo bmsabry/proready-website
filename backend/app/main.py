@@ -308,6 +308,9 @@ def _run_column_migrations() -> None:
         ("exam_draft_saved_at", "TIMESTAMP WITH TIME ZONE"),
         ("exam_stale_alerted_at", "TIMESTAMP WITH TIME ZONE"),
         ("exam_log", f"JSON NOT NULL DEFAULT {json_empty_list}"),
+        # The candidate's request for a different interview time (2026-12).
+        ("postpone_requested_at", "TIMESTAMP WITH TIME ZONE"),
+        ("postpone_reason", "TEXT NOT NULL DEFAULT ''"),
     ):
         _ensure_column("academy_advanced_certifications", column, ddl)
     # The admin's test booking on the oral-exam calendar (2026-10-18).

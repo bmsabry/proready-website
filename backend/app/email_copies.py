@@ -99,6 +99,8 @@ KIND_LABELS: dict[str, str] = {
     "exam_paper_open_reminder": "Verified Competency: written exam not handed in (reminder)",
     "advanced_booked_admin": "Verified Competency: interview booked (alert)",
     "advanced_moved": "Verified Competency: interview moved",
+    "advanced_released": "Verified Competency: interview released, choose a new time",
+    "advanced_postpone_admin": "Verified Competency: new interview time requested (alert)",
     "exam_calendar_problem": "Calendar problem",
     "exam_test_booking": "Calendar: test booking (candidate's copy)",
     "exam_test_booking_admin": "Calendar: test booking (your alert)",

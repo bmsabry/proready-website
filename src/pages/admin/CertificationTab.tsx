@@ -47,6 +47,10 @@ export type Candidate = {
   scheduled_at: string | null;
   scheduled_lines: string[];
   meeting_url: string;
+  // The candidate asked for a different time (2026-12); cleared when you
+  // move the booking or release it.
+  postpone_requested_at?: string | null;
+  postpone_reason?: string;
   interview_no: number;
   retake_after: string | null;
   outcome_note: string;
@@ -623,6 +627,7 @@ export function CandidateCard({
   const [cancelNote, setCancelNote] = useState('');
   const [message, setMessage] = useState('');
   const [moveTo, setMoveTo] = useState('');
+  const [releaseNote, setReleaseNote] = useState('');
   const [awardReason, setAwardReason] = useState('');
   const [interview, setInterview] = useState(false);
   const key = `cand-${c.id}`;
@@ -950,6 +955,18 @@ export function CandidateCard({
             </div>
           )}
 
+          {c.status === 'scheduled' && c.postpone_requested_at && (
+            <div className="rounded-lg border border-amber-600/60 bg-amber-950/30 p-3 text-sm text-amber-100">
+              <div className="text-xs uppercase tracking-wider text-amber-300">
+                New time requested · {fmt(c.postpone_requested_at)}
+              </div>
+              <div className="mt-1">“{c.postpone_reason}”</div>
+              <div className="mt-1 text-xs text-amber-200/80">
+                The booked time stands until you move it or release it below.
+              </div>
+            </div>
+          )}
+
           {c.status === 'scheduled' && (
             <div className="rounded-lg border border-slate-800 p-3 space-y-2">
               <div className="text-xs text-slate-300 flex items-center gap-1">
@@ -984,6 +1001,39 @@ export function CandidateCard({
                   Move to this time
                 </button>
               </div>
+              <div className="text-xs text-slate-400">
+                Agreed a new time with them? Move it here and they are emailed the new time. Otherwise
+                release it and they are emailed to choose a new one{c.calendar_event_id ? ' (the calendar event is removed and Google tells them)' : ''}.
+                Either way it does not use their re-examination.
+              </div>
+              <textarea
+                rows={2}
+                value={releaseNote}
+                onChange={(e) => setReleaseNote(e.target.value)}
+                placeholder="Message to the candidate with the release (optional), e.g. Any time next week suits me."
+                className="w-full rounded-lg bg-slate-950/70 border border-slate-700 px-2 py-1.5 text-white text-xs"
+              />
+              <button
+                type="button"
+                disabled={busy === key}
+                className="btn-secondary text-xs py-1.5 px-3"
+                onClick={() =>
+                  window.confirm(
+                    `Release ${who}'s booked time? It no longer stands, and they are emailed to choose a new one.`,
+                  ) &&
+                  run(
+                    key,
+                    () =>
+                      api(`/api/admin/academy/certification/advanced/${c.id}/reopen`, {
+                        method: 'POST',
+                        body: JSON.stringify({ note: releaseNote }),
+                      }),
+                    `Booking released${c.calendar_event_id ? ' and removed from your calendar' : ''}. ${who} has been emailed to choose a new time.`,
+                  ).then(() => setReleaseNote(''))
+                }
+              >
+                Release this time: they choose a new one
+              </button>
             </div>
           )}
 
@@ -1107,23 +1157,6 @@ export function CandidateCard({
                     Did not pass
                   </button>
                 )}
-                <button
-                  type="button"
-                  disabled={busy === key}
-                  className="btn-ghost text-xs"
-                  onClick={() =>
-                    run(
-                      key,
-                      () => api(`/api/admin/academy/certification/advanced/${c.id}/reopen`, { method: 'POST' }),
-                      c.calendar_event_id
-                        ? 'Booking released and removed from your calendar. The candidate can book a new time.'
-                        : 'Booking cleared. The candidate can propose new windows.'
-                    )
-                  }
-                  title={c.calendar_event_id ? 'Removes the event from your calendar; Google tells the candidate' : undefined}
-                >
-                  Booking fell through: release this time
-                </button>
               </div>
             </div>
           )}

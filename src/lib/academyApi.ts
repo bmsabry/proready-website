@@ -392,6 +392,14 @@ export const academy = {
 
   /* Book one of those slots. 409: it has just gone, pick another. 503: the
    * calendar cannot be reached, propose windows instead. */
+  /* Ask the instructor for a different interview time. The booking stands
+   * until he moves it or releases it; either way the candidate is emailed. */
+  requestPostponement: (code: string, reason: string) =>
+    request<CertificationStatus['advanced']>(`/api/academy/advanced/${code}/postpone`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
   bookSlot: (code: string, start: string, timezone: string) =>
     request<CertificationStatus['advanced']>(`/api/academy/advanced/${code}/book`, {
       method: 'POST',
@@ -488,6 +496,9 @@ export type AdvancedState = {
   scheduled_at: string | null;
   scheduled_lines: string[];
   meeting_url: string;
+  /* Their request for a different time while the booking stands (2026-12). */
+  postpone_requested_at?: string | null;
+  postpone_reason?: string;
   interview_no: number;
   retake_after: string | null;
   created_at: string;
