@@ -1531,6 +1531,34 @@ def advanced_scheduled_html(
     return _shell("Oral examination confirmed", heading, body)
 
 
+def advanced_released_html(
+    full_name: str, course_title: str, dashboard_url: str,
+    *, interview_no: int = 1, self_booking: bool = False,
+    note: str = "", invitation_cancelled: bool = False,
+) -> str:
+    """To the candidate when the instructor releases a booked interview time
+    (a postponement, or a time that fell through): choose a new one."""
+    greeting = f"Hi {escape_html(full_name)}," if full_name else "Hi,"
+    what = "re-examination" if interview_no > 1 else "oral examination"
+    body = _p(greeting)
+    body += _p(
+        f"The time booked for your {what} in <strong>{escape_html(course_title)}</strong> "
+        "has been released, so it no longer stands"
+        + (" and its calendar invitation has been cancelled." if invitation_cancelled else ".")
+    )
+    if note.strip():
+        body += _p("<strong>A note from your instructor</strong>", margin="0 0 6px")
+        body += _p(escape_html(note.strip()).replace("\n", "<br>"))
+    body += _p(
+        "Choose a new time from your instructor's open times on your course page."
+        if self_booking else
+        "Propose new times on your course page and your instructor will confirm one.",
+        margin="0 0 22px",
+    )
+    body += _cta_button("Choose a new time" if self_booking else "Propose new times", dashboard_url)
+    return _shell("Oral examination", "Please choose a new time", body)
+
+
 def advanced_outcome_retake_html(
     full_name: str, course_title: str, retake_after: str, dashboard_url: str,
     *, self_booking: bool = False,
@@ -1753,6 +1781,35 @@ def advanced_booked_admin_html(
     body += _competency_rows(breakdown)
     body += _cta_button("Open the candidate", admin_url)
     return _shell("Oral examination booked", "A candidate booked a time", body)
+
+
+def advanced_postpone_admin_html(
+    *,
+    learner_name: str,
+    learner_email: str,
+    course_title: str,
+    when_lines: "list[str]",
+    reason: str,
+    interview_no: int,
+    admin_url: str,
+) -> str:
+    """To the instructor when a booked candidate asks for a different time."""
+    what = "re-examination" if interview_no > 1 else "oral examination"
+    body = _p(
+        f"{_who(learner_name, learner_email)} asked for a different time for their {what} in "
+        f"<strong>{escape_html(course_title)}</strong>."
+    )
+    body += _kv_table([
+        ("Booked for", "<br>".join(escape_html(x) for x in when_lines) or "-"),
+        ("Their reason", escape_html(reason).replace("\n", "<br>")),
+    ])
+    body += _p(
+        "The booked time stands until you act. On the candidate's card: <strong>Move to this "
+        "time</strong> if you have agreed a new one (they are emailed it), or <strong>release "
+        "this time</strong> so they choose again (they are emailed to)."
+    )
+    body += _cta_button("Open the candidate", admin_url)
+    return _shell("New interview time requested", "A candidate asked to postpone", body)
 
 
 def exam_calendar_problem_html(error: str, admin_url: str) -> str:
