@@ -220,6 +220,90 @@ const NameForm = ({
   );
 };
 
+
+/* A booked candidate asks for a different time. Nothing moves by itself:
+ * the instructor moves the booking or releases it, and they are emailed. */
+const PostponeRequest = ({
+  code,
+  requestedAt,
+  reason,
+  onDone,
+}: {
+  code: string;
+  requestedAt: string | null;
+  reason: string;
+  onDone: (adv: CertificationStatus['advanced']) => void;
+}) => {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState(reason);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function send() {
+    setBusy(true);
+    setError('');
+    try {
+      onDone(await academy.requestPostponement(code, text.trim()));
+      setOpen(false);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not send your request. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-3">
+      {requestedAt && !open && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 text-sm text-amber-100">
+          You asked for a different time on {fmtDate(requestedAt)}: <em>“{reason}”</em>. Your instructor
+          will move your examination or release this time so you can choose a new one, and you will get an
+          email either way. Until then, the time above still stands.
+          <button type="button" className="block mt-2 text-xs underline text-amber-200" onClick={() => setOpen(true)}>
+            Change your reason
+          </button>
+        </div>
+      )}
+      {!requestedAt && !open && (
+        <button type="button" className="text-sm underline text-cyan-300" onClick={() => setOpen(true)}>
+          Need a different time?
+        </button>
+      )}
+      {open && (
+        <div className="rounded-lg border border-slate-700 p-3 space-y-2">
+          <label htmlFor="postpone-reason" className="block text-sm text-slate-200">
+            Tell your instructor why, and when would suit you better.
+          </label>
+          <textarea
+            id="postpone-reason"
+            rows={3}
+            maxLength={1000}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            className="w-full rounded-lg bg-slate-950/70 border border-slate-700 px-3 py-2 text-white text-sm"
+            placeholder="e.g. I am travelling for work that week; any day from the 14th suits me."
+          />
+          {error && <p className="text-sm text-red-300">{error}</p>}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn-primary text-sm"
+              disabled={busy || text.trim().length < 3}
+              onClick={() => void send()}
+            >
+              {busy ? 'Sending…' : 'Ask for a new time'}
+            </button>
+            <button type="button" className="btn-secondary text-sm" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+          <p className="text-xs text-slate-400">Your booked time stands until your instructor answers.</p>
+        </div>
+      )}
+    </div>
+  );
+};
+
 const SlotsForm = ({
   code,
   onDone,
@@ -1140,10 +1224,15 @@ const CertificationPanel: React.FC<{
                         </p>
                         {state.calendar_invite && (
                           <p className="mt-2 text-slate-400">
-                            The calendar invitation with the video link is in your email. Need a
-                            different time? Write to info@proreadyengineer.com.
+                            The calendar invitation with the video link is in your email.
                           </p>
                         )}
+                        <PostponeRequest
+                          code={code}
+                          requestedAt={state.postpone_requested_at ?? null}
+                          reason={state.postpone_reason ?? ''}
+                          onDone={(adv) => setData({ ...data, advanced: { ...advanced, ...adv } })}
+                        />
                       </Step>
                       {state.meeting_url && (
                         <a
