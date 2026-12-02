@@ -1278,6 +1278,81 @@ class AdvancedCertification(Base):
     )
 
 
+class OralQuestion(Base):
+    """The instructor's question bank for the oral examination (2026-12).
+
+    Admin-only, one bank per course, reused for every candidate. Each
+    question is written to be read aloud: `ask` is what the examiner says,
+    `look_for` the points a passing answer covers, `model_answer` the
+    examiner's reference answer, `probes` the follow-ups, `red_flags` the
+    misconceptions to listen for, `source` the module and slides it rests
+    on. `core` marks the suggested set for a 60-minute interview. Nothing
+    here is ever served to a learner.
+    """
+
+    __tablename__ = "academy_oral_questions"
+    __table_args__ = (Index("ux_oral_question_code", "product_code", "code", unique=True),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product_code: Mapped[str] = mapped_column(String(64), index=True)
+    code: Mapped[str] = mapped_column(String(32))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    competency: Mapped[str] = mapped_column(String(16), default="")
+    module: Mapped[str] = mapped_column(String(32), default="")
+    module_title: Mapped[str] = mapped_column(String(200), default="")
+    topic: Mapped[str] = mapped_column(String(200), default="")
+    level: Mapped[str] = mapped_column(String(32), default="")
+    core: Mapped[bool] = mapped_column(Boolean, default=False)
+    ask: Mapped[str] = mapped_column(Text, default="")
+    look_for: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    model_answer: Mapped[str] = mapped_column(Text, default="")
+    probes: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    red_flags: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    source: Mapped[str] = mapped_column(String(300), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class OralRecord(Base):
+    """What happened in one oral examination: the examiner's record (2026-12).
+
+    One row per candidate per sitting (`cert_row_id`, `interview_no`). The
+    examiner's screen saves it as the interview runs: the questions asked,
+    in order, each with its result ('met' | 'part' | 'not'), the points the
+    candidate covered and the examiner's note. Each item keeps a copy of the
+    question as it was asked, so a later edit to the bank never rewrites a
+    record. Recording the outcome stamps the row (`outcome`, `outcome_at`,
+    `certificate_id`) and freezes it.
+    """
+
+    __tablename__ = "academy_oral_records"
+    __table_args__ = (Index("ux_oral_record_sitting", "cert_row_id", "interview_no", unique=True),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cert_row_id: Mapped[int] = mapped_column(Integer, index=True)
+    interview_no: Mapped[int] = mapped_column(Integer, default=1)
+    product_code: Mapped[str] = mapped_column(String(64), index=True)
+    learner_id: Mapped[int] = mapped_column(Integer, index=True)
+    items: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # The examiner's decision while the record is open: '' | pass | retake | fail.
+    decision: Mapped[str] = mapped_column(String(16), default="")
+    overall_note: Mapped[str] = mapped_column(Text, default="")
+    # Set when the outcome is recorded; the record is read-only from then on.
+    outcome: Mapped[str] = mapped_column(String(16), default="")
+    outcome_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    certificate_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    saved_by: Mapped[str] = mapped_column(String(320), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class ExamCalendar(Base):
     """The instructor's calendar for oral examinations — one row (id 1).
 
