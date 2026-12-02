@@ -43,6 +43,7 @@ from sqlalchemy.orm import Session
 from .. import academy as svc
 from .. import advanced_cert as adv
 from .. import certificates as certs
+from .. import oral_exam as oral
 from ..certificate_render import CertificateSpec, render_certificate
 from ..config import get_settings
 from ..db import get_db
@@ -188,6 +189,8 @@ def overview(
         .order_by(Certificate.issued_at.desc())
     ).scalars().all()
     settings = get_settings()
+    # The examiner's interview records, in brief, for each candidate.
+    oral_by_row = oral.summaries(db, [r.id for r in rows])
     return {
         "product": {
             "code": product.code,
@@ -205,7 +208,9 @@ def overview(
         "signing_key_id": certs.signing.key_id(),
         "signing_key_from_env": bool(settings.CERT_SIGNING_KEY),
         "interview_minutes": settings.ADVANCED_INTERVIEW_MINUTES,
-        "candidates": [adv.admin_out(db, r) for r in rows],
+        "candidates": [
+            adv.admin_out(db, r) | {"oral": oral_by_row.get(r.id, [])} for r in rows
+        ],
         "certificates": [_cert_admin_out(db, c) for c in issued],
         "counts": {
             "completion": sum(1 for c in issued if c.tier == "completion" and c.status == "issued"),
@@ -478,12 +483,15 @@ def outcome(
     row_id: int, body: OutcomeIn, db: Session = Depends(get_db), _: str = Depends(require_admin)
 ) -> dict:
     row, learner, product = _row(db, row_id)
+    sitting = row.interview_no
     try:
         cert = adv.record_outcome(
             db, learner, product, row, body.result, body.note, body.retake_after
         )
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    # An interview record kept on the examiner's screen is closed with it.
+    oral.stamp_outcome(db, row.id, sitting, body.result, cert.id if cert else None)
     out = adv.admin_out(db, row)
     if cert is not None:
         out["certificate"] = _cert_admin_out(db, cert)

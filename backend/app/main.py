@@ -22,6 +22,7 @@ from .routes import activity_admin as activity_admin_routes
 from .routes import traffic_admin as traffic_admin_routes
 from .routes import certification as certification_routes
 from .routes import certification_admin as certification_admin_routes
+from .routes import oral_exam_admin as oral_exam_admin_routes
 from .routes import admin as admin_routes
 from .routes import ai as ai_routes
 from .routes import auth as auth_routes
@@ -539,6 +540,7 @@ app.include_router(stats_routes.router)
 app.include_router(academy_routes.router)
 app.include_router(certification_routes.router)
 app.include_router(certification_admin_routes.router)
+app.include_router(oral_exam_admin_routes.router)
 app.include_router(exam_calendar_admin_routes.router)
 app.include_router(checkout_routes.router)
 app.include_router(payments_routes.router)
