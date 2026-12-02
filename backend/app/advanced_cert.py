@@ -54,7 +54,9 @@ from .emailer import (
     advanced_fee_waived_html,
     advanced_outcome_failed_html,
     advanced_outcome_retake_html,
+    advanced_postpone_admin_html,
     advanced_purchased_html,
+    advanced_released_html,
     advanced_scheduled_html,
     advanced_slots_admin_html,
     advanced_waiver_declined_html,
@@ -1471,6 +1473,7 @@ def schedule(
     row.meeting_url = meeting
     row.booked_via = row.booked_via if (moved and row.booked_via) else "admin"
     row.status = "scheduled"
+    _clear_postponement(row)
     db.commit()
 
     subject = (
@@ -1516,10 +1519,16 @@ def schedule(
     return row
 
 
-def reopen_scheduling(db: Session, row: AdvancedCertification) -> AdvancedCertification:
-    """Admin: the booked time fell through — ask the learner for new windows."""
+def reopen_scheduling(
+    db: Session, row: AdvancedCertification,
+    learner: Learner | None = None, product: Product | None = None, note: str = "",
+) -> AdvancedCertification:
+    """Admin: release the booked time (a postponement, or a time that fell
+    through). The candidate is emailed to choose a new one, with the
+    instructor's note if he gave one."""
     if row.status != "scheduled":
         raise ValueError("Nothing is scheduled.")
+    had_event = bool(row.calendar_event_id)
     if row.calendar_event_id:
         # Google tells the candidate the event is cancelled.
         try:
@@ -1534,7 +1543,69 @@ def reopen_scheduling(db: Session, row: AdvancedCertification) -> AdvancedCertif
     row.scheduled_at = None
     row.meeting_url = ""
     row.proposed_slots = []
+    _clear_postponement(row)
     db.commit()
+    if learner is not None and product is not None:
+        settings = get_settings()
+        send_email(
+            to=learner.email,
+            subject=f"Choose a new time for your oral examination — {product.title}",
+            html=advanced_released_html(
+                learner.full_name or "", product.title,
+                f"{settings.SITE_URL}/learn/{product.code}",
+                interview_no=row.interview_no,
+                self_booking=booking_mode(db) == "calendar",
+                note=(note or "").strip()[:2000],
+                invitation_cancelled=had_event,
+            ),
+            db=db, scope_kind="product", scope_code=product.code,
+            template="advanced_released",
+        )
+    return row
+
+
+# -----------------------------------------------------------------------------
+# A candidate asks for a different interview time (2026-12)
+# -----------------------------------------------------------------------------
+
+POSTPONE_REASON_MAX = 1000
+
+
+def _clear_postponement(row: AdvancedCertification) -> None:
+    row.postpone_requested_at = None
+    row.postpone_reason = ""
+
+
+def request_postponement(
+    db: Session, learner: Learner, product: Product, row: AdvancedCertification, reason: str,
+) -> AdvancedCertification:
+    """The booked candidate asks for a different time. Nothing moves by
+    itself: the booking stands until the instructor moves or releases it.
+    He is alerted once per request (again only if the reason changes)."""
+    if row.status != "scheduled":
+        raise ValueError("There is no booked examination to move.")
+    reason = (reason or "").strip()[:POSTPONE_REASON_MAX]
+    if len(reason) < 3:
+        raise ValueError("Tell your instructor briefly why you need a different time.")
+    alert = row.postpone_requested_at is None or reason != (row.postpone_reason or "")
+    row.postpone_requested_at = datetime.now(timezone.utc)
+    row.postpone_reason = reason
+    db.commit()
+    if alert:
+        _notify_admin(
+            db, product,
+            subject=f"[Oral exam: new time requested] {learner.full_name or learner.email} — {product.title}",
+            html=advanced_postpone_admin_html(
+                learner_name=learner.full_name or "",
+                learner_email=learner.email,
+                course_title=product.title,
+                when_lines=when_lines(row.scheduled_at, row.learner_timezone) if row.scheduled_at else [],
+                reason=reason,
+                interview_no=row.interview_no,
+                admin_url=admin_cert_url(db, product.code),
+            ),
+            template="advanced_postpone_admin",
+        )
     return row
 
 
@@ -1698,6 +1769,9 @@ def learner_out(db: Session, learner: Learner, product: Product, row: AdvancedCe
         "scheduled_at": row.scheduled_at,
         "scheduled_lines": when_lines(row.scheduled_at, row.learner_timezone) if row.scheduled_at else [],
         "meeting_url": row.meeting_url if row.status == "scheduled" else "",
+        # Their request for a different time, while the booking stands.
+        "postpone_requested_at": row.postpone_requested_at if row.status == "scheduled" else None,
+        "postpone_reason": (row.postpone_reason or "") if row.status == "scheduled" else "",
         "interview_no": row.interview_no,
         "retake_after": row.retake_after,
         "created_at": row.created_at,
@@ -1745,6 +1819,8 @@ def admin_out(db: Session, row: AdvancedCertification) -> dict:
         "scheduled_at": row.scheduled_at,
         "scheduled_lines": when_lines(row.scheduled_at, row.learner_timezone) if row.scheduled_at else [],
         "meeting_url": row.meeting_url,
+        "postpone_requested_at": row.postpone_requested_at,
+        "postpone_reason": row.postpone_reason or "",
         "interview_no": row.interview_no,
         "retake_after": row.retake_after,
         "outcome_note": row.outcome_note,
