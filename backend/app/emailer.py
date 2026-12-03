@@ -2319,6 +2319,56 @@ def consult_confirmed_html(
     return _shell("Consulting call confirmed", "Your call is booked", body)
 
 
+def consult_free_confirmed_html(
+    *,
+    full_name: str,
+    when: str,
+    minutes: int,
+    meet_url: str,
+    manage_url: str,
+    ref: str,
+    terms: "list[str]",
+    invite_from: str = "",
+    expert: str = "",
+) -> str:
+    """To the client: the free call they booked with a personal support link
+    is confirmed. No price and no card: their time, the Meet link and the
+    link to cancel."""
+    e = escape_html
+    meet = e(meet_url)
+    manage = e(manage_url)
+    body = _hi(full_name)
+    body += _p(
+        f"Your free one-to-one call{' with ' + e(expert) if expert else ''} is confirmed. "
+        "There is nothing to pay and no card is needed."
+    )
+    body += _kv_table([
+        ("When", e(when)),
+        ("Length", f"{int(minutes)} minutes"),
+        ("Where", _link(meet, meet) if meet_url else "Google Meet: the link is in the calendar invitation"),
+        ("Price", "<strong>Free</strong>"),
+        ("Reference", e(ref)),
+    ])
+    if meet_url:
+        body += _cta_button("Join on Google Meet", meet)
+    if invite_from:
+        body += _p(
+            f"A calendar invitation from {e(invite_from)} is on its way: accept it and the "
+            "call is in your calendar with the link."
+        )
+    body += _p("<strong>If you cannot make it</strong>", margin="0 0 8px", color=HEADING)
+    body += _p("Please cancel, so the time can go to someone else. Cancelling is free.")
+    body += _cta_button("Manage your booking", manage)
+    body += _p(
+        f"If the button does not work, paste this into your browser:<br>{_link(manage, manage)}",
+        size=13, color=MUTED,
+    )
+    if terms:
+        body += _p("<strong>About this call</strong>", margin="0 0 8px", color=HEADING)
+        body += _list(terms, size=13)
+    return _shell("Free consulting call confirmed", "Your free call is booked", body)
+
+
 def consult_cancelled_html(
     *,
     full_name: str,
@@ -2372,10 +2422,12 @@ def consult_owner_new_html(
     meet_url: str = "",
     calendar_problem: str = "",
     admin_url: str = "",
+    intro: str = "",
 ) -> str:
-    """To the owner: a client booked a call and saved a card."""
+    """To the owner: a client booked a call and saved a card (or, with
+    `intro`, booked a free call with a support link)."""
     e = escape_html
-    body = _p("A client booked a consulting call and saved a card. Nothing has been charged.")
+    body = _p(e(intro) if intro else "A client booked a consulting call and saved a card. Nothing has been charged.")
     body += _kv_table([(e(str(k)), e(str(v))) for k, v in rows], size=14)
     body += _p("<strong>What they want to talk about</strong>", margin="0 0 8px", color=HEADING)
     body += (
@@ -2430,10 +2482,12 @@ def consult_reminder_html(
     ref: str,
     cancel_line: str = "",
     expert: str = "",
+    free: bool = False,
 ) -> str:
     """To the client: the call is coming up. kind 'first' (sent while
     cancelling is still free; `in_words` is "in two days") or 'last' (shortly
-    before the start; `in_words` is "in about an hour")."""
+    before the start; `in_words` is "in about an hour"). `free`: a free call
+    from a support link, which has no card."""
     e = escape_html
     meet = e(meet_url)
     manage = e(manage_url)
@@ -2460,7 +2514,8 @@ def consult_reminder_html(
     if cancel_line:
         body += _p(e(cancel_line), size=14 if soon else 15)
     body += _p(
-        f"To cancel or to replace your card: {_link(manage, 'manage your booking')}.",
+        f"To cancel: {_link(manage, 'manage your booking')}." if free
+        else f"To cancel or to replace your card: {_link(manage, 'manage your booking')}.",
         size=14,
     )
     return _shell(
