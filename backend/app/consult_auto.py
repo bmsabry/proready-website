@@ -596,7 +596,9 @@ def send_reminder(db: Session, booking_id: int, which: str, *, now: datetime | N
         f" After that the {booking.fee_percent}% fee ({consult.usd(booking.fee_cents)}) applies, "
         "as set out in your booking terms." if booking.fee_cents else ""
     )
-    if fee > 0:
+    if booking.complimentary:
+        cancel_line = "This call is free. If you can no longer make it, please cancel so the time can go to someone else."
+    elif fee > 0:
         cancel_line = (
             f"If you need to cancel now, the {booking.fee_percent}% fee ({consult.usd(fee)}) applies, "
             "as set out in your booking terms."
@@ -619,7 +621,7 @@ def send_reminder(db: Session, booking_id: int, which: str, *, now: datetime | N
             full_name=booking.full_name, when=consult.when_text(start, booking.timezone),
             minutes=booking.minutes, kind=which, in_words=in_words, meet_url=booking.meet_url,
             manage_url=_manage_url(db, booking), ref=booking.ref, cancel_line=cancel_line,
-            expert=get_settings().INSTRUCTOR_NAME,
+            expert=get_settings().INSTRUCTOR_NAME, free=bool(booking.complimentary),
         ),
         template="consult_reminder_first" if which == "first" else "consult_reminder_last",
     )
@@ -1125,7 +1127,7 @@ def unsent_summaries(db: Session, now: datetime | None = None) -> list[ConsultBo
     return list(db.execute(
         select(B).where(
             B.status == "confirmed", B.settlement == "", B.owner_choice == "", _summary_not_sent(now),
-            B.auto_settle_hours > 0, B.end_at <= now - timedelta(minutes=10),
+            B.auto_settle_hours > 0, B.end_at <= now - timedelta(minutes=10), B.complimentary.is_(False),
         ).order_by(B.end_at)
     ).scalars().all())
 
@@ -1140,6 +1142,8 @@ def send_summary(db: Session, booking_id: int, *, now: datetime | None = None) -
     booking = _load(db, booking_id)
     if booking is None or booking.status != "confirmed" or booking.settlement or booking.owner_choice:
         return False
+    if booking.complimentary:
+        return False  # a free call: nothing to choose (consult.close_free_call)
     end = aware(booking.end_at)
     window = timedelta(hours=booking.auto_settle_hours or 0)
     if now < end or window <= timedelta(0):
@@ -1264,6 +1268,8 @@ def settle_due(db: Session, booking_id: int, *, now: datetime | None = None) -> 
     booking = _load(db, booking_id)
     if booking is None or booking.status != "confirmed" or booking.settlement:
         return "closed"
+    if booking.complimentary:
+        return "closed"  # a free call closes as not charged (consult.close_free_call)
     end = aware(booking.end_at)
     if now < end:
         return "waiting"
@@ -1660,16 +1666,21 @@ def _tick(db: Session, now: datetime) -> dict:
         B.start_at <= now + timedelta(hours=cs.reminder_before_start_hours or 1),
     ), lambda i: send_reminder(db, i, "last", now=now))
 
-    # 6. Calls that have reached their scheduled end: who joined, the
-    #    owner's summary, then his choice or the default outcome.
+    # 6. Calls that have reached their scheduled end. A free call (from a
+    #    support link) has nothing to decide: it is closed as not charged,
+    #    with no summary. For the others: who joined, the owner's summary,
+    #    then his choice or the default outcome.
+    paid = B.complimentary.is_(False)
+    each("free_closed", _ids(db, *open_, B.complimentary.is_(True), B.end_at <= now),
+         lambda i: consult.close_free_call(db, i, now))
     each("attendance", _ids(
         db, B.status.in_(("confirmed", "completed", "no_show")), B.end_at <= now,
         B.end_at > now - ATTENDANCE_GIVE_UP, B.attendance_checked_at.is_(None),
     ), lambda i: check_attendance(db, i, now=now))
-    each("summary", _ids(db, *open_, B.end_at <= now, _summary_not_sent(now), B.owner_choice == ""),
+    each("summary", _ids(db, *open_, paid, B.end_at <= now, _summary_not_sent(now), B.owner_choice == ""),
          lambda i: send_summary(db, i, now=now))
     each("settled", _ids(
-        db, *open_, B.end_at <= now, or_(B.owner_choice != "", B.settle_due_at <= now),
+        db, *open_, paid, B.end_at <= now, or_(B.owner_choice != "", B.settle_due_at <= now),
     ), lambda i: settle_due(db, i, now=now))
 
     # 7. Money steps that got no answer from Stripe the first time.
