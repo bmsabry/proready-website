@@ -488,6 +488,34 @@ export type SupportTicketDetail = {
   messages: SupportMessage[];
   events: SupportEvent[];
   customer: SupportCustomer;
+  /** Personal free-call links made on this conversation, newest first. */
+  free_calls?: FreeCallLink[];
+  /** The call lengths (minutes) a new free-call link may have. */
+  free_call_minutes?: number[];
+};
+
+/** A personal link that books one free consulting call (made on a ticket).
+ *  draft: made, not emailed yet (inactive) · open: works until expires_at ·
+ *  booked: its call stands · used: the call has taken place. */
+export type FreeCallLink = {
+  code: string;
+  url: string;
+  minutes: number;
+  state: 'draft' | 'open' | 'booked' | 'used' | 'expired' | 'withdrawn' | string;
+  created_at: string | null;
+  sent_at: string | null;
+  expires_at: string | null;
+  booking: { id: number; ref: string; status: string; start: string | null } | null;
+};
+
+/** A new free-call link, ready to put in a reply. */
+export type FreeCallMade = {
+  code: string;
+  url: string;
+  minutes: number;
+  text?: string;
+  /** The footnote the email will carry, in plain words. */
+  footnote_preview: string;
 };
 
 /** Are automatic replies working? Read from recent triage outcomes. */
@@ -518,6 +546,8 @@ export type SupportDraft = {
   reply_html: string;
   needs_from_admin: string[];
   suggested_status: string;
+  /** The free-call link the assistant put in, when it was asked to. */
+  free_call?: FreeCallMade | null;
 };
 
 /** Support's own settings: the knowledge text. The model shown here is the
