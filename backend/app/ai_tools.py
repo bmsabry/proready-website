@@ -814,8 +814,15 @@ def get_ticket(db: Session, ref: str) -> Dict[str, Any]:
     }
 
 
-def reply_to_ticket(db: Session, ref: str, body: str, resolve: bool = False) -> Dict[str, Any]:
-    """Email a reply to the customer. High-stakes — needs approval."""
+def reply_to_ticket(
+    db: Session, ref: str, body: str, resolve: bool = False,
+    free_call_minutes: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Email a reply to the customer. High-stakes — needs approval.
+    `free_call_minutes`: put in a personal free-call link of that length
+    (consult_invites.py); the footnote about it is added on sending."""
+    from . import consult
+    from . import consult_invites as invites
     from . import support_service as svc
 
     t, err = _ticket_or_error(db, ref)
@@ -826,7 +833,25 @@ def reply_to_ticket(db: Session, ref: str, body: str, resolve: bool = False) -> 
         return {"ok": False, "error": "Reply body is empty."}
 
     html = _plain_text_to_email_html(body) if "<" not in body else body
+    if free_call_minutes:
+        if not (t.submitter_email or "").strip():
+            return {"ok": False, "error": "This ticket has no email address to send a free-call link to."}
+        try:
+            invite = invites.create(db, t, int(free_call_minutes), actor="ai-assistant")
+        except (consult.InvalidInput, TypeError, ValueError) as exc:
+            return {"ok": False, "error": getattr(exc, "message", str(exc))}
+        html = invites.insert_link(html, invite)
+    elif invites.PLACEHOLDER in html:
+        return {"ok": False, "error": "The body has the free-call placeholder but no free_call_minutes was given."}
+    now = invites.utcnow()
+    try:
+        html, free_calls = invites.prepare_reply(db, t, html, now)
+    except invites.InviteRefused as exc:
+        db.rollback()
+        return {"ok": False, "error": str(exc)}
     delivered, mid = svc.send_ticket_email(db, t, body_html=html)
+    if delivered:
+        invites.mark_sent(db, free_calls, now)
     svc.add_message(
         db,
         t,
@@ -845,7 +870,11 @@ def reply_to_ticket(db: Session, ref: str, body: str, resolve: bool = False) -> 
     if t.status == "resolved" and not t.resolved_at:
         t.resolved_at = datetime.now(timezone.utc)
     svc.emit_event(
-        db, t, "admin_reply", actor="ai-assistant", payload={"delivered": delivered}
+        db, t, "admin_reply", actor="ai-assistant",
+        payload={
+            "delivered": delivered,
+            **({"free_calls": [inv.code for inv, _ in free_calls]} if free_calls else {}),
+        },
     )
     db.commit()
     return {
@@ -1556,6 +1585,17 @@ TOOL_SPECS = [
                     "type": "boolean",
                     "description": "True to close the ticket after sending. Leave false when you expect them to answer.",
                 },
+                "free_call_minutes": {
+                    "type": "integer",
+                    "description": (
+                        "Only when Bassam asks to offer the customer a free call: puts in a personal link that "
+                        "lets them book ONE free video call with him (no fees, no card), of this length in "
+                        "minutes (30, 60, 90 or 120; 30 if he did not say). Write {{FREE_CALL_LINK}} in the "
+                        "body where the link should go, or it is added at the end. The link works only for "
+                        "this customer, books one call and expires 7 days after the email is sent; the system "
+                        "adds a footnote saying so, so do not repeat those details."
+                    ),
+                },
             },
             "required": ["ref", "body"],
         },
@@ -1713,9 +1753,14 @@ def summarize_call(tool_name: str, args: Dict[str, Any]) -> str:
         body = str(args.get("body", ""))
         preview = body[:160] + ("…" if len(body) > 160 else "")
         closing = " and mark it resolved" if args.get("resolve") else ""
+        free = (
+            f", with a personal link to book one free {args.get('free_call_minutes')}-minute call "
+            "(expires 7 days after sending)"
+            if args.get("free_call_minutes") else ""
+        )
         return (
             f"Email a reply to the customer on ticket #{args.get('ref', '?')}"
-            f"{closing}:\n\n{preview}"
+            f"{free}{closing}:\n\n{preview}"
         )
     if tool_name in {"bulk_mark_paid", "bulk_cancel"}:
         ids = args.get("registration_ids") or []
