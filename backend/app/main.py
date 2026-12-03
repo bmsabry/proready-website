@@ -386,6 +386,10 @@ def _run_column_migrations() -> None:
     _ensure_column("consult_bookings", "disputed_cents", "INTEGER NOT NULL DEFAULT 0")
     _ensure_column("consult_bookings", "dispute_lost_cents", "INTEGER NOT NULL DEFAULT 0")
     _ensure_column("consult_bookings", "dispute_state", "VARCHAR(16) NOT NULL DEFAULT ''")
+    # Free calls from support links (2026-12): consult_invites is new
+    # (create_all builds it); these two land on the existing bookings table.
+    _ensure_column("consult_bookings", "complimentary", "BOOLEAN NOT NULL DEFAULT FALSE")
+    _ensure_column("consult_bookings", "invite_id", "INTEGER")
     # Public assistant (2026-11). The chat_* tables are new (create_all builds
     # them complete); these lines are for a database that already holds them
     # from before retention and the admin test were added.

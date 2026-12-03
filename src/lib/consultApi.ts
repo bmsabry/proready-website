@@ -84,6 +84,47 @@ export type BookingView = {
   can_replace_card?: boolean;
   /** The card on file was refused (for the hold or a charge) and money is still expected. */
   card_problem?: boolean;
+  /** A free call booked with a personal support link: no price, no card. */
+  complimentary?: boolean;
+};
+
+/** A personal free-call link from the support desk (/consult/free/:token). */
+export type FreeInviteState = 'draft' | 'open' | 'booked' | 'used' | 'expired' | 'withdrawn';
+
+export type FreeInvite = {
+  state: FreeInviteState;
+  full_name: string;
+  /** "c•••@example.com": the address the link was sent to, partly hidden. */
+  email_hint: string;
+  minutes: number;
+  expires_at: string | null;
+  business_timezone: string;
+  /** Why it cannot book now ('' while it can). */
+  message: string;
+  booking: { start: string; minutes: number; meet_url: string | null } | null;
+  /** Open times while the link can book, by day in the zone asked for. */
+  days: { date: string; slots: { start: string }[] }[];
+  /** False when the calendar could not be read just now. */
+  calendar_ok: boolean;
+};
+
+export type FreeBookRequest = {
+  start: string;
+  full_name: string;
+  email: string;
+  company?: string;
+  phone?: string;
+  topic: string;
+  timezone: string;
+};
+
+export type FreeBookResponse = {
+  ref: string;
+  manage_token: string;
+  manage_url: string;
+  start: string;
+  minutes: number;
+  meet_url: string | null;
 };
 
 /** A refusal from the API, with its HTTP status (0 = never reached it). */
@@ -139,6 +180,10 @@ export const consult = {
     request<BookingView>(`/booking/${encodeURIComponent(ref)}?t=${encodeURIComponent(t)}`),
   cancel: (ref: string, t: string) => post<BookingView>(`/booking/${encodeURIComponent(ref)}/cancel`, { t }),
   card: (ref: string, t: string) => post<{ checkout_url: string }>(`/booking/${encodeURIComponent(ref)}/card`, { t }),
+  freeInvite: (token: string, tz: string) =>
+    request<FreeInvite>(`/free/${encodeURIComponent(token)}?tz=${encodeURIComponent(tz)}`),
+  freeBook: (token: string, body: FreeBookRequest) =>
+    post<FreeBookResponse>(`/free/${encodeURIComponent(token)}/book`, body),
 };
 
 // ----- Presentation helpers ---------------------------------------------------

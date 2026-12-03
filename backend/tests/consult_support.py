@@ -44,6 +44,7 @@ from app.consult_models import (  # noqa: E402
     ConsultBooking,
     ConsultBookingEvent,
     ConsultCharge,
+    ConsultInvite,
     ConsultSettings,
 )
 from app.db import SessionLocal  # noqa: E402
@@ -555,6 +556,7 @@ class Clock:
 
 
 def wipe_consult(db) -> None:
+    db.query(ConsultInvite).delete()
     db.query(ConsultCharge).delete()
     db.query(ConsultBookingEvent).delete()
     db.query(ConsultBooking).delete()

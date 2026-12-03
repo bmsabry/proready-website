@@ -89,7 +89,7 @@ export const chatApi = {
 };
 
 /** Site paths the assistant must never appear on. */
-const HIDDEN_PREFIXES = ['/learn', '/admin', '/verify', '/consult/booking'];
+const HIDDEN_PREFIXES = ['/learn', '/admin', '/verify', '/consult/booking', '/consult/free'];
 
 export function chatAllowedOn(pathname: string): boolean {
   const p = pathname.replace(/\/+$/, '') || '/';

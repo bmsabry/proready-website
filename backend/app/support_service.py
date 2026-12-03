@@ -1771,6 +1771,10 @@ def draft_reply(
     ctx = customer_context(db, ticket.submitter_email)
     plat = platform_context(db)
     kb = support_kb_text(db).strip()
+    from . import consult_invites as invites  # noqa: PLC0415 — consulting is heavy; only drafts need it
+
+    lengths = invites.allowed_minutes(db)
+    lengths_text = ", ".join(str(m) for m in lengths)
 
     system = f"""\
 You draft support replies for Bassam Sabry, who runs ProReadyEngineer
@@ -1788,12 +1792,26 @@ fill it in one edit.
 
 {f"Approved facts and policy:{chr(10)}{kb}" if kb else "No policy notes are configured, so state no policy."}
 
+FREE CALL LINK. You can put in a personal link that lets this customer book
+ONE free video call with Bassam: no fees, no card. Do it ONLY when Bassam's
+instruction asks you to offer a free call, a meeting or a booking link; never
+on your own initiative. To do it, write {invites.PLACEHOLDER} where the link
+should go (on its own line, e.g. "Pick a time that suits you here:
+{invites.PLACEHOLDER}") and set "free_call_minutes" to the length he asked for
+({lengths_text} minutes; {30 if 30 in lengths else lengths[0]} if he did not say). The system replaces
+the placeholder with the real link. The link works only for this customer,
+books one call, and expires {invites.INVITE_DAYS} days after the email is sent; the
+system adds a footnote to the email saying exactly that, so do not repeat those
+details (you may say it is valid for a week). Never write any other booking
+address for a free call.
+
 Return ONLY a JSON object:
 {{
   "reply_html": "<p>…</p>",   // HTML body: <p>, <ul>, <li>, <strong>, <a> only.
                               // No sign-off, no ticket reference — appended by the system.
   "needs_from_admin": ["short note about anything you could not answer"],
-  "suggested_status": "resolved" | "awaiting_customer" | "escalated"
+  "suggested_status": "resolved" | "awaiting_customer" | "escalated",
+  "free_call_minutes": null   // or the call length, only with the placeholder in reply_html
 }}"""
 
     user = (
@@ -1833,18 +1851,47 @@ Return ONLY a JSON object:
     gaps = raw.get("needs_from_admin") or []
     if isinstance(gaps, str):
         gaps = [gaps]
+    gaps = [str(g) for g in gaps]
+
+    # A free-call link, when the draft asks for one: made now (it works only
+    # once the reply is sent), and put where the placeholder is.
+    free_call = None
+    asked = raw.get("free_call_minutes")
+    if invites.PLACEHOLDER in reply or asked:
+        try:
+            minutes = int(asked or 0)
+        except (TypeError, ValueError):
+            minutes = 0
+        if minutes not in lengths:
+            minutes = 30 if 30 in lengths else lengths[0]
+        if (ticket.submitter_email or "").strip():
+            invite = invites.create(db, ticket, minutes, actor="ai-draft")
+            reply = invites.insert_link(reply, invite)
+            free_call = {
+                "code": invite.code,
+                "url": invites.url_for(invite),
+                "minutes": invite.minutes,
+                "footnote_preview": invites.footnote_preview(db, invite),
+            }
+        else:
+            reply = reply.replace(invites.PLACEHOLDER, "")
+            gaps.append("This conversation has no email address, so no free-call link was added.")
 
     emit_event(
         db,
         ticket,
         "ai_draft",
-        payload={"instruction": instruction[:300], "gaps": gaps[:10]},
+        payload={
+            "instruction": instruction[:300], "gaps": gaps[:10],
+            **({"free_call": free_call["code"]} if free_call else {}),
+        },
     )
     return {
         "ok": True,
         "reply_html": reply,
         "needs_from_admin": [str(g)[:300] for g in gaps][:10],
         "suggested_status": str(raw.get("suggested_status", "") or ""),
+        "free_call": free_call,
     }
 
 

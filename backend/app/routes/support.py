@@ -15,6 +15,8 @@ Admin:
   POST  /api/admin/support/tickets/{ref}/reply — send a reply
   POST  /api/admin/support/tickets/{ref}/note  — internal note (never emailed)
   POST  /api/admin/support/tickets/{ref}/draft — ask the AI for a draft
+  POST  /api/admin/support/tickets/{ref}/free-call — a personal free-call link
+                                                  to put in a reply
   PATCH /api/admin/support/tickets/{ref}       — status / category / priority
   POST  /api/admin/support/tickets/{ref}/retriage — re-run the classifier
   GET   /api/admin/support/settings            — knowledge text (+ the site's model, read-only)
@@ -38,6 +40,8 @@ from sqlalchemy import case, desc, func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from .. import consult
+from .. import consult_invites as invites
 from .. import support_service as svc
 from ..config import get_settings
 from ..db import SessionLocal, get_db
@@ -768,6 +772,10 @@ def get_ticket(ref: str, db: Session = Depends(get_db)) -> dict:
             .all()
         ],
         "customer": svc.customer_context(db, t.submitter_email),
+        # Personal free-call links made on this conversation, and the call
+        # lengths a new one may have.
+        "free_calls": invites.for_ticket(db, t.id),
+        "free_call_minutes": invites.allowed_minutes(db),
     }
 
 
@@ -790,17 +798,25 @@ def reply(
     db: Session = Depends(get_db),
     admin: str = Depends(require_admin),
 ) -> dict:
-    """Send an admin reply on the thread."""
+    """Send an admin reply on the thread. A free-call link in it gets its
+    footnote here, and starts to work once the email has gone out."""
     t = _get_ticket(db, ref)
-    delivered, mid = svc.send_ticket_email(db, t, body_html=payload.body_html)
+    now = invites.utcnow()
+    try:
+        body_html, free_calls = invites.prepare_reply(db, t, payload.body_html, now)
+    except invites.InviteRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    delivered, mid = svc.send_ticket_email(db, t, body_html=body_html)
+    if delivered:
+        invites.mark_sent(db, free_calls, now)
 
     svc.add_message(
         db,
         t,
         sender_kind="admin",
         sender_name="Bassam Sabry",
-        body_html=payload.body_html,
-        body_text=svc._html_to_text(payload.body_html),
+        body_html=body_html,
+        body_text=svc._html_to_text(body_html),
         direction="outbound",
         email_message_id=mid,
         email_delivered=delivered,
@@ -823,7 +839,10 @@ def reply(
         t,
         "admin_reply",
         actor=admin,
-        payload={"delivered": delivered, "from": was, "to": new_status},
+        payload={
+            "delivered": delivered, "from": was, "to": new_status,
+            **({"free_calls": [inv.code for inv, _ in free_calls]} if free_calls else {}),
+        },
     )
     db.commit()
     return {
@@ -833,6 +852,40 @@ def reply(
         "warning": "" if delivered else
         "The email could not be sent (Resend rejected it or the API key is unset). "
         "The message is saved on the thread and the ticket was left open.",
+    }
+
+
+class FreeCallIn(BaseModel):
+    minutes: int = Field(default=30, ge=1, le=1440)
+
+
+@admin_router.post("/tickets/{ref}/free-call")
+def make_free_call_link(
+    ref: str,
+    payload: FreeCallIn,
+    db: Session = Depends(get_db),
+    admin: str = Depends(require_admin),
+) -> dict:
+    """A personal link for this conversation's customer to book one free
+    call. It does nothing until a reply carrying it is sent; from then it
+    works for a week (consult_invites.py)."""
+    t = _get_ticket(db, ref)
+    if not (t.submitter_email or "").strip():
+        raise HTTPException(status_code=422, detail="This conversation has no email address to send a link to.")
+    try:
+        invite = invites.create(db, t, payload.minutes, actor=admin)
+    except consult.InvalidInput as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+    svc.emit_event(db, t, "free_call_link", actor=admin,
+                   payload={"code": invite.code, "minutes": invite.minutes})
+    db.commit()
+    url = invites.url_for(invite)
+    return {
+        "code": invite.code,
+        "url": url,
+        "minutes": invite.minutes,
+        "text": f"Book your free {invite.minutes}-minute call here: {url}",
+        "footnote_preview": invites.footnote_preview(db, invite),
     }
 
 

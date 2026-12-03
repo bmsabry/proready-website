@@ -1,12 +1,13 @@
 """Tables of the paid consulting-call feature (2026-11).
 
-Four tables, all new (create_all builds them complete; a column added to
-any of them in a LATER release needs an `_ensure_column` line in main.py):
+Five tables (create_all builds a new one complete; a column added to any
+of them in a LATER release needs an `_ensure_column` line in main.py):
 
   consult_settings        one row (id 1): hours, durations, rates, policy
   consult_bookings        one row per booking attempt, with its whole life
   consult_booking_events  append-only timeline of a booking
   consult_charges         the money ledger: every hold, charge and refund
+  consult_invites         personal free-call links from the support desk (2026-12)
 
 Booking status (the public contract's set):
 
@@ -219,6 +220,13 @@ class ConsultBooking(Base):
     owner_choice: Mapped[str] = mapped_column(String(16), default="")
     owner_choice_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
+    # A free call (2026-12): booked with a personal link sent from the
+    # support desk (consult_invites.py). No price, no card, no hold, no
+    # charge; it is closed as "not charged" once it has taken place.
+    complimentary: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The consult_invites row whose link made it (free calls only).
+    invite_id: Mapped[int | None] = mapped_column(Integer, default=None)
+
     # Google Calendar event with the Meet link.
     google_event_id: Mapped[str] = mapped_column(String(256), default="")
     meet_url: Mapped[str] = mapped_column(String(500), default="")
@@ -277,6 +285,45 @@ class ConsultBookingEvent(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     amount_cents: Mapped[int | None] = mapped_column(Integer, default=None)
     data: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class ConsultInvite(Base):
+    """A personal link to book one free consulting call (2026-12), made on a
+    support conversation and sent to its customer in a reply. The rules are
+    in consult_invites.py; the token itself is never stored, only the salt
+    it is minted from again.
+
+    status: 'draft'      made (by the owner or his drafting assistant), not
+                         emailed yet: the link does not work
+            'sent'       emailed: it works until expires_at
+            'withdrawn'  switched off by the owner
+    """
+
+    __tablename__ = "consult_invites"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Public part of the link (/consult/free/<code>-<mac>).
+    code: Mapped[str] = mapped_column(String(16), unique=True, index=True)
+    token_salt: Mapped[str] = mapped_column(String(32), default="")
+    # The support conversation it was made on.
+    ticket_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    ticket_ref: Mapped[str] = mapped_column(String(16), default="")
+    # Who it is for: the conversation's customer.
+    email: Mapped[str] = mapped_column(String(320), default="")
+    full_name: Mapped[str] = mapped_column(String(200), default="")
+    minutes: Mapped[int] = mapped_column(Integer, default=30)
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    created_by: Mapped[str] = mapped_column(String(320), default="")
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # The booking made with it most recently (a cancelled one frees the link).
+    booking_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class ConsultCharge(Base):

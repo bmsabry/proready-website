@@ -53,11 +53,12 @@ from sqlalchemy.orm import Session, object_session
 from . import consult_money as money
 from . import exam_calendar as xcal
 from .config import get_settings
-from .consult_models import ConsultBooking, ConsultBookingEvent, ConsultCharge, ConsultSettings
+from .consult_models import ConsultBooking, ConsultBookingEvent, ConsultCharge, ConsultInvite, ConsultSettings
 from .consult_money import PayResult, add_event, aware, charge_saved_card  # noqa: F401  (re-exported)
 from .emailer import (
     consult_cancelled_html,
     consult_confirmed_html,
+    consult_free_confirmed_html,
     consult_owner_new_html,
     consult_owner_update_html,
     consult_receipt_html,
@@ -116,7 +117,12 @@ TIER_LABELS = {
     "next_day": "Next day",
     "priority": "Priority",
     "standard": "Standard",
+    # Not a price tier: a free call booked with a personal support link
+    # (consult_invites.py). Never quoted; stored on those bookings only.
+    "free": "Free call",
 }
+# The terms recorded on a free call (what the booking page shows).
+FREE_TERMS_VERSION = "free-2026-12-v1"
 STATUSES = ("pending_card", "confirmed", "cancelled", "completed", "no_show", "expired")
 # The owner's default (10 Nov 2026): every day of the week, 08:00 to 23:00
 # on the business clock. Editable in the admin panel.
@@ -1013,10 +1019,176 @@ def create_booking(
     return booking, token, url
 
 
+# -----------------------------------------------------------------------------
+# Free calls: booked with a personal link from the support desk
+# -----------------------------------------------------------------------------
+# What the link itself allows (whose it is, how long it works, one call) is
+# consult_invites.py. A free call is a booking like any other on the
+# calendar (it holds its time, counts toward the day's cap, gets the Meet
+# link, the confirmation and the reminders) with no price, no card, no hold
+# and no charge: it is closed as "not charged" once it has taken place.
+
+def free_terms(minutes: int, ticket_ref: str) -> list[str]:
+    return [
+        f"This is a free {minutes}-minute call, booked with a personal link sent from our support desk"
+        + (f" (conversation #{ticket_ref})" if ticket_ref else "") + ". There is nothing to pay and no card.",
+        "If you cannot make it, please cancel from the link in your confirmation email, so the time "
+        "can go to someone else.",
+        "Do not share third-party proprietary information or export-controlled information, in "
+        "the call or in any message. Such information will not be discussed.",
+    ]
+
+
+def free_call_days(db: Session, minutes: int, tz_name: str = "", now: datetime | None = None) -> list[dict] | None:
+    """The open times for a free call of this length, by day in the visitor's
+    zone. None when the calendar cannot be read. Booking does not have to be
+    switched on and no rate is needed: nothing is sold."""
+    cs = settings_row(db)
+    now = now or utcnow()
+    try:
+        slots = open_slots(db, cs, now, live=False, only_minutes=minutes)
+    except xcal.CalendarError as exc:
+        _calendar_failed(db, exc)
+        return None
+    view = ZoneInfo(tz_name.strip()) if valid_zone(tz_name) else zone(cs)
+    days: dict[str, list[dict]] = {}
+    for start in sorted(slots):
+        days.setdefault(start.astimezone(view).date().isoformat(), []).append({"start": _iso(start)})
+    return [{"date": d, "slots": s} for d, s in days.items()]
+
+
+def create_free_booking(
+    db: Session, *, token: str, start: datetime, email: str, full_name: str, topic: str,
+    timezone_name: str, company: str = "", phone: str = "", ip: str = "", user_agent: str = "",
+    now: datetime | None = None,
+) -> tuple[ConsultBooking, str]:
+    """Book the free call a support link allows. Returns (booking, manage
+    token). The booking is confirmed at once: there is no card to wait for.
+
+    Refused unless the link can book now (consult_invites.state is 'open'),
+    the email typed is the address the link was sent to, and the time is
+    open on the live calendars, all checked under the calendar lock, so a
+    link books one call however often it is pressed."""
+    from . import consult_invites as invites  # noqa: PLC0415 — it imports this module
+
+    cs = settings_row(db)
+    now = now or utcnow()
+    start = _normal_start(start)
+    if not valid_zone(timezone_name):
+        raise InvalidInput("timezone", "Unknown time zone.")
+    typed = (email or "").strip().lower()
+
+    with _BOOKING_MUTEX:
+        xcal.lock(db)
+        invite = invites.find(db, token, lock=True)
+        if invite is None:
+            db.commit()
+            raise Refused("This link is not valid. Please use the link exactly as it appears in your email.")
+        st = invites.state(db, invite, now)
+        if st != "open":
+            db.commit()
+            raise Refused(invites.refusal(db, invite, st))
+        if not typed or typed != invite.email:
+            db.commit()
+            raise InvalidInput(
+                "email",
+                "That is not the email address this link was sent to. Please type the address that received it.",
+            )
+        try:
+            slots = open_slots(db, cs, now, live=True, only_minutes=invite.minutes)
+        except xcal.CalendarError as exc:
+            _calendar_failed(db, exc)
+            raise Unavailable("Booking is temporarily unavailable.") from exc
+        if start not in slots:
+            db.commit()
+            raise SlotGone("That time is no longer available. Please pick another one.")
+        terms = free_terms(invite.minutes, invite.ticket_ref)
+        salt = secrets.token_hex(16)
+        ref = _new_ref(db)
+        manage = _derive_token(ref, salt)
+        end = start + timedelta(minutes=invite.minutes)
+        booking = ConsultBooking(
+            ref=ref, manage_token_hash=_token_hash(manage), manage_token_salt=salt,
+            status="confirmed", start_at=start, end_at=end, minutes=invite.minutes, hold_expires_at=None,
+            full_name=(full_name or "").strip()[:200] or invite.full_name or invite.email,
+            email=invite.email, company=(company or "").strip()[:200], phone=(phone or "").strip()[:40],
+            topic=(topic or "").strip(), timezone=timezone_name.strip(),
+            tier="free", rate_cents_per_hour=0, total_cents=0, currency="usd",
+            fee_percent=0, fee_cents=0, free_cancel_hours=0, grace_minutes=0, hold_lead_hours=0,
+            auto_settle_hours=cs.auto_settle_hours,
+            # Cancelling is free right up to the start; there is no hold.
+            free_cancel_until=start, hold_due_at=None,
+            settle_due_at=end + timedelta(hours=cs.auto_settle_hours),
+            terms_version=FREE_TERMS_VERSION, terms_hash=terms_hash(terms), terms_text=terms,
+            consent_at=now, consent_ip=(ip or "")[:64], consent_user_agent=(user_agent or "")[:400],
+            confirmed_at=now, created_at=now, complimentary=True, invite_id=invite.id,
+        )
+        db.add(booking)
+        db.flush()
+        invite.booking_id = booking.id
+        add_event(db, booking, "created", actor="client", at=now, note=(
+            f"Free {invite.minutes}-minute call, booked with the personal link sent from support "
+            f"conversation #{invite.ticket_ref}." if invite.ticket_ref
+            else f"Free {invite.minutes}-minute call, booked with a personal support link."))
+        add_event(db, booking, "confirmed", actor="client", at=now, note="Free call: no card, nothing to pay.")
+        _create_calendar_event(db, booking)
+        event_id = booking.google_event_id
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            if event_id:
+                try:
+                    xcal.delete_event(db, event_id)
+                except xcal.CalendarError:
+                    log.error("Free call %s failed to save after event %s was created", ref, event_id)
+            raise
+        booking_id = booking.id
+
+    clear_cache()
+    try:
+        send_confirmation(db, booking_id)
+    except Exception:  # noqa: BLE001 — the tick sends what is missing
+        log.exception("Confirmation emails for free call %s failed; the tick will retry", booking_id)
+        db.rollback()
+    return db.get(ConsultBooking, booking_id), manage
+
+
+def close_free_call(db: Session, booking_id: int, now: datetime | None = None) -> str | bool:
+    """A free call that has reached its end: closed as completed and not
+    charged. Nothing to decide and nobody to email. True when this call
+    closed it; 'closed' / 'not_due' otherwise. Safe to repeat."""
+    now = now or utcnow()
+    with _STATE_MUTEX:
+        booking = money.lock_booking(db, booking_id)
+        if booking is None or not booking.complimentary or booking.status != "confirmed" or booking.settlement:
+            db.commit()
+            return "closed"
+        if now < aware(booking.end_at):
+            db.commit()
+            return "not_due"
+        booking.status = "completed"
+        booking.settlement, booking.settled_at, booking.settled_by = "waived", now, "auto"
+        booking.amount_due_cents, booking.billed_minutes, booking.charge_state = 0, 0, ""
+        add_event(db, booking, "outcome_decided", actor="auto", at=now, amount_cents=0,
+                  note="Free call from a support link: nothing to charge.")
+        db.commit()
+    return True
+
+
+def free_invite_of(db: Session, booking: ConsultBooking):
+    """The support link a free call was booked with, or None."""
+    if not booking.complimentary or not booking.invite_id:
+        return None
+    return db.get(ConsultInvite, booking.invite_id)
+
+
 def card_page_purpose(booking: ConsultBooking, now: datetime) -> str:
     """Why this booking may open a card page now: 'book' (finish a pending
     booking), 'card' (replace the card on one that still has, or may have,
     something to pay), or '' (it may not)."""
+    if booking.complimentary:
+        return ""  # a free call has no card
     status = effective_status(booking, now)
     if status == "pending_card":
         return "book"
@@ -1066,6 +1238,8 @@ def card_setup_url(db: Session, booking: ConsultBooking, token: str, now: dateti
                 + (f" ending {last4}" if last4 else "")
                 + ". To use a different card, reply to your confirmation email before the call."
             )
+        if booking.complimentary:
+            raise Refused("This is a free call: no card is needed.")
         raise Refused("This booking does not need a card any more.")
     return _start_card_setup(db, booking, token, purpose=purpose)
 
@@ -1663,6 +1837,9 @@ def _decide_outcome(
     booking = money.lock_booking(db, booking_id)
     money.recompute(db, booking)
     target = OUTCOMES[outcome]
+    if booking.complimentary and outcome != "waive":
+        db.commit()
+        raise Refused("This was a free call from a support link: there is nothing to charge.")
     late_fee = booking.status == "cancelled" and booking.settlement == "late_cancel"
     if only_undecided and (booking.settlement or booking.status != "confirmed"):
         db.commit()
@@ -1892,6 +2069,8 @@ def public_view(booking: ConsultBooking, now: datetime | None = None) -> dict:
         "can_replace_card": bool(card_page_purpose(booking, now)),
         # The card on file was refused (hold or charge): ask for another one.
         "card_problem": card_problem(booking, now),
+        # A free call from a personal support link: no price, no card.
+        "complimentary": bool(booking.complimentary),
     }
 
 
@@ -1904,6 +2083,8 @@ def kept_cents(booking: ConsultBooking) -> int:
 
 def payment_state(booking: ConsultBooking) -> str:
     """One word for where the money stands, for the admin list."""
+    if booking.complimentary:
+        return "free"
     charged, refunded = booking.charged_cents or 0, booking.refunded_cents or 0
     if charged > 0 and refunded >= charged:
         return "refunded"
@@ -1952,6 +2133,13 @@ def _actions(booking: ConsultBooking, status: str, now: datetime) -> dict:
     late_fee_unpaid = status == "cancelled" and booking.settlement == "late_cancel" and unpaid
     nothing_taken = (booking.charged_cents or 0) == 0
     decided = status in ("completed", "no_show")
+    if booking.complimentary:
+        # Nothing to charge, ever: it can be called off, or closed after it
+        # has started (it also closes by itself at its end).
+        return {
+            "can_charge": False, "can_no_show": False, "can_waive": open_meeting,
+            "can_cancel": status == "confirmed", "can_refund": False, "refundable_cents": 0,
+        }
     return {
         "can_charge": open_meeting or late_fee_unpaid or (decided and nothing_taken),
         "can_no_show": open_meeting or (decided and nothing_taken),
@@ -1960,6 +2148,13 @@ def _actions(booking: ConsultBooking, status: str, now: datetime) -> dict:
         "can_refund": money.refundable_cents(booking) > 0,
         "refundable_cents": money.refundable_cents(booking),
     }
+
+
+def _support_ref(booking: ConsultBooking) -> str | None:
+    """The support conversation whose link booked this free call."""
+    session = object_session(booking)
+    invite = free_invite_of(session, booking) if session is not None else None
+    return (invite.ticket_ref or None) if invite is not None else None
 
 
 def admin_view(
@@ -1986,6 +2181,10 @@ def admin_view(
         "topic": booking.topic,
         "tier": booking.tier,
         "tier_label": TIER_LABELS.get(booking.tier, booking.tier),
+        # A free call from a personal support link, and the conversation it
+        # came from (its ticket ref), when it is one.
+        "complimentary": bool(booking.complimentary),
+        "support_ref": _support_ref(booking),
         "rate_cents_per_hour": booking.rate_cents_per_hour,
         "total_cents": booking.total_cents,
         "fee_percent": booking.fee_percent,
@@ -2485,6 +2684,24 @@ def _confirmation_to_client(db: Session, booking: ConsultBooking) -> bool:
     settings = get_settings()
     cal = db.get(ExamCalendar, 1)
     link = booking_url(booking, manage_token(db, booking))
+    if booking.complimentary:
+        return send_email(
+            to=booking.email,
+            subject=f"Your free consulting call is confirmed ({booking.ref})",
+            html=consult_free_confirmed_html(
+                full_name=booking.full_name,
+                when=when_text(booking.start_at, booking.timezone),
+                minutes=booking.minutes,
+                meet_url=booking.meet_url,
+                manage_url=link,
+                ref=booking.ref,
+                terms=list(booking.terms_text or []),
+                invite_from=(cal.account_email if cal else "") or "",
+                expert=settings.INSTRUCTOR_NAME,
+            ),
+            db=db, scope_kind="system", scope_code="consult", audience="client",
+            template="consult_confirmed",
+        )
     hold_now = aware(booking.hold_due_at) is not None and aware(booking.hold_due_at) <= aware(booking.confirmed_at)
     return send_email(
         to=booking.email,
@@ -2514,9 +2731,27 @@ def _confirmation_to_client(db: Session, booking: ConsultBooking) -> bool:
 def _confirmation_to_owner(db: Session, booking: ConsultBooking) -> bool:
     settings = get_settings()
     cs = settings_row(db)
+    if booking.complimentary:
+        support = _support_ref(booking)
+        money_rows = [("Price", "Free call (personal support link, no card)")]
+        if support:
+            money_rows.append(("Support conversation", f"#{support}"))
+        intro = (
+            "A customer booked a free call with the personal link you sent from the support desk. "
+            "There is nothing to charge."
+        )
+        subject = f"[Consulting] New free call: {booking.full_name}, {when_text(booking.start_at, cs.timezone)}"
+    else:
+        money_rows = [
+            ("Rate", f"{usd(booking.rate_cents_per_hour)} per hour ({TIER_LABELS.get(booking.tier, booking.tier)})"),
+            ("Total", usd(booking.total_cents)),
+            ("Card", _card_text(booking) or "saved"),
+        ]
+        intro = ""
+        subject = f"[Consulting] New booking: {booking.full_name}, {when_text(booking.start_at, cs.timezone)}"
     return send_email(
         to=settings.ADMIN_NOTIFY_EMAIL,
-        subject=f"[Consulting] New booking: {booking.full_name}, {when_text(booking.start_at, cs.timezone)}",
+        subject=subject,
         html=consult_owner_new_html(
             rows=[
                 ("Client", booking.full_name),
@@ -2526,11 +2761,10 @@ def _confirmation_to_owner(db: Session, booking: ConsultBooking) -> bool:
                 ("When", when_text(booking.start_at, cs.timezone)),
                 ("Their time", when_text(booking.start_at, booking.timezone)),
                 ("Length", f"{booking.minutes} minutes"),
-                ("Rate", f"{usd(booking.rate_cents_per_hour)} per hour ({TIER_LABELS.get(booking.tier, booking.tier)})"),
-                ("Total", usd(booking.total_cents)),
-                ("Card", _card_text(booking) or "saved"),
+                *money_rows,
                 ("Reference", booking.ref),
             ],
+            intro=intro,
             topic=booking.topic,
             meet_url=booking.meet_url,
             calendar_problem="" if booking.google_event_id else (
@@ -2568,6 +2802,8 @@ def _send_cancellation(
                 f"{booking.fee_percent}% fee of {usd(fee)} applies. We could not charge your card "
                 "for it; we will be in touch about settling it."
             )
+    elif booking.complimentary:
+        money_line = "This was a free call, so there was nothing to pay."
     elif kind == "slot_lost":
         money_line = "Nothing was charged, and the card you entered will not be used."
     elif kind == "hold_failed":
@@ -2586,7 +2822,7 @@ def _send_cancellation(
             kind=kind,
             money_line=money_line,
             note=booking.cancel_note if kind == "owner" else "",
-            rebook_url=f"{get_settings().SITE_URL.rstrip('/')}/consult",
+            rebook_url=_rebook_url(db, booking),
             ref=booking.ref,
         ),
         db=db, scope_kind="system", scope_code="consult", audience="client",
@@ -2594,7 +2830,28 @@ def _send_cancellation(
     )
 
 
+def _rebook_url(db: Session, booking: ConsultBooking) -> str:
+    """Where a cancelled client can choose another time: their own support
+    link while it can still book (a free call), else the booking page."""
+    if not booking.complimentary:
+        return f"{get_settings().SITE_URL.rstrip('/')}/consult"
+    from . import consult_invites as invites  # noqa: PLC0415 — it imports this module
+
+    invite = free_invite_of(db, booking)
+    if invite is not None and invites.state(db, invite) == "open":
+        return invites.url_for(invite)
+    return ""
+
+
 def _owner_rows(booking: ConsultBooking, cs: ConsultSettings) -> list[tuple[str, str]]:
+    if booking.complimentary:
+        support = _support_ref(booking)
+        return [
+            ("Client", f"{booking.full_name} ({booking.email})"),
+            ("Call", f"{when_text(booking.start_at, cs.timezone)}, {booking.minutes} minutes"),
+            ("Price", "Free call (personal support link)" + (f", conversation #{support}" if support else "")),
+            ("Reference", booking.ref),
+        ]
     rows = [
         ("Client", f"{booking.full_name} ({booking.email})"),
         ("Call", f"{when_text(booking.start_at, cs.timezone)}, {booking.minutes} minutes"),
@@ -2618,7 +2875,13 @@ def _notify_owner_cancelled(db: Session, booking: ConsultBooking, result: PayRes
         return
     cs = settings_row(db)
     fee = int(booking.cancel_fee_cents or 0)
-    if fee <= 0:
+    if booking.complimentary:
+        headline = "A client cancelled a free call"
+        detail = (
+            "The client cancelled the free call they booked with your support link. "
+            "The time is open again, and their link can book once more until it expires."
+        )
+    elif fee <= 0:
         headline, detail = "A client cancelled a call", "Cancelled inside the free-cancellation time: no fee."
     elif result is not None and result.ok:
         headline = "A client cancelled late: the fee was charged"

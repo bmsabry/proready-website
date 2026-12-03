@@ -33,6 +33,7 @@ const VerifyCredential = lazy(() => import('./pages/Verify'));
 const Consult = lazy(() => import('./pages/Consult'));
 // Client-only (token in the URL), like /verify: not in routes.ts.
 const ConsultBooking = lazy(() => import('./pages/ConsultBookingPage'));
+const ConsultFree = lazy(() => import('./pages/ConsultFreePage'));
 const LearnWelcome = lazy(() => import('./pages/learn/Welcome'));
 const LearnOffer = lazy(() => import('./pages/learn/Offer'));
 const AboutBassamAbdelnabi = lazy(() => import('./pages/about/BassamAbdelnabi'));
@@ -178,6 +179,7 @@ function App() {
               <Route path="/contact" element={<Contact />} />
               <Route path="/consult" element={<Consult />} />
               <Route path="/consult/booking/:ref" element={<ConsultBooking />} />
+              <Route path="/consult/free/:token" element={<ConsultFree />} />
               <Route path="/about/bassam-abdelnabi" element={<AboutBassamAbdelnabi />} />
               <Route path="/admin/login" element={<AdminLogin />} />
               <Route path="/admin" element={<AdminDashboard />} />
@@ -189,7 +191,7 @@ function App() {
         <Footer />
       </div>
       {/* Public AI assistant: draws nothing until the page has settled, and
-          never on /learn, /admin, /verify or /consult/booking. */}
+          never on /learn, /admin, /verify, /consult/booking or /consult/free. */}
       <ChatMount />
     </>
   );

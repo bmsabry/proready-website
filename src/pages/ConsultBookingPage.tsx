@@ -78,6 +78,8 @@ export default function ConsultBookingPage() {
   const [params] = useSearchParams();
   const token = params.get('t') ?? '';
   const card = params.get('card');
+  // Arrived from a free-call link (/consult/free/:token) right after booking.
+  const freeBooked = params.get('free') === 'booked';
 
   usePageMeta('Your consultation booking', 'Manage your consultation booking.', { noindex: true });
 
@@ -261,10 +263,15 @@ export default function ConsultBookingPage() {
       headline = 'Your booking';
   }
 
+  // A free call from a personal support link: no price, no card, no fee.
+  const free = b.complimentary === true;
+
   // The cancellation rule that applies right now, with what it would cost.
   let cancelRule: React.ReactNode = null;
   if (b.status === 'confirmed' || b.status === 'pending_card') {
-    if (!b.can_cancel) {
+    if (free && b.can_cancel) {
+      cancelRule = 'You can cancel at no charge until the call starts. If you cannot make it, please cancel so the time can go to someone else.';
+    } else if (!b.can_cancel) {
       cancelRule = 'This booking can no longer be cancelled online. Please contact us if you cannot attend.';
     } else if (b.cancel_fee_cents > 0) {
       cancelRule = (
@@ -291,6 +298,9 @@ export default function ConsultBookingPage() {
       </p>
 
       <div className="space-y-4 mb-6">
+        {freeBooked && free && b.status === 'confirmed' && !flash && (
+          <Alert kind="success">Your free call is booked. The calendar invitation with the Google Meet link is on its way to your inbox.</Alert>
+        )}
         {card === 'ok' && b.status === 'confirmed' && !flash && (
           <Alert kind="success">Your card is saved and your call is confirmed. The calendar invitation with the Google Meet link is on its way to your inbox.</Alert>
         )}
@@ -342,15 +352,19 @@ export default function ConsultBookingPage() {
               </a>
             </Row>
           )}
-          <Row label="Total">
-            {usd(b.total_cents)}{' '}
-            <span className="text-slate-400">
-              {b.status === 'completed' || b.status === 'no_show' || b.status === 'cancelled' || b.status === 'expired'
-                ? ''
-                : 'charged only after the meeting'}
-            </span>
-          </Row>
-          {(b.status === 'confirmed' || b.status === 'pending_card') && (
+          {free ? (
+            <Row label="Price">Free: nothing to pay, no card</Row>
+          ) : (
+            <Row label="Total">
+              {usd(b.total_cents)}{' '}
+              <span className="text-slate-400">
+                {b.status === 'completed' || b.status === 'no_show' || b.status === 'cancelled' || b.status === 'expired'
+                  ? ''
+                  : 'charged only after the meeting'}
+              </span>
+            </Row>
+          )}
+          {!free && (b.status === 'confirmed' || b.status === 'pending_card') && (
             <Row label="No-show or late cancellation">{usd(b.fee_cents)}</Row>
           )}
           {b.charged_cents !== null && b.charged_cents !== undefined && (
@@ -442,7 +456,13 @@ export default function ConsultBookingPage() {
         </div>
       )}
 
-      {(b.status === 'expired' || b.status === 'cancelled') && (
+      {free && b.status === 'cancelled' && (
+        <p className="mt-8 text-sm text-slate-300">
+          To choose another time, open the free-call link from your email again while it is still valid.
+        </p>
+      )}
+
+      {!free && (b.status === 'expired' || b.status === 'cancelled') && (
         <div className="mt-8 flex flex-wrap gap-3">
           <Link to="/consult" className="btn-primary">
             <CalendarCheck className="w-4 h-4" aria-hidden="true" /> Book a new time
@@ -459,7 +479,7 @@ export default function ConsultBookingPage() {
         </p>
       )}
 
-      {(b.status === 'completed' || b.status === 'no_show') && (
+      {!free && (b.status === 'completed' || b.status === 'no_show') && (
         <p className="mt-6 text-sm text-slate-300 flex items-start gap-2">
           <Clock className="w-4 h-4 mt-0.5 shrink-0 text-slate-400" aria-hidden="true" />
           Questions about a charge? Reply to the receipt email and our support desk will answer.
