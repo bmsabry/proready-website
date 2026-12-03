@@ -91,6 +91,10 @@ export type ConsultBooking = {
   topic: string;
   tier: Tier | string;
   tier_label?: string;
+  /** A free call booked with a personal link from the support desk. */
+  complimentary?: boolean;
+  /** The support conversation (ticket ref) whose link booked it. */
+  support_ref?: string | null;
   rate_cents_per_hour: number;
   total_cents: number;
   fee_percent?: number;
@@ -174,6 +178,7 @@ type ActionResult = ConsultBooking & {
 };
 
 const PAYMENT_LABEL: Record<string, string> = {
+  free: 'free call (no card, nothing to charge)',
   no_card: 'no card yet',
   card_saved: 'card saved',
   hold_placed: 'hold placed',
@@ -759,18 +764,39 @@ function BookingDetail({
             <dt className="text-slate-400">When (client's zone, {b.timezone})</dt>
             <dd className="text-slate-100 break-words">{inZone(b.start, b.timezone)}</dd>
           </div>
-          <div>
-            <dt className="text-slate-400">Tier and rate</dt>
-            <dd className="text-slate-100">
-              {tierName(b.tier, b.tier_label)} · {money(b.rate_cents_per_hour)} per hour
-            </dd>
-          </div>
-          <div>
-            <dt className="text-slate-400">Booked amount · no-show / late fee</dt>
-            <dd className="text-slate-100 tabular-nums">
-              {money(b.total_cents)} · {money(b.fee_cents)} ({feePct}%)
-            </dd>
-          </div>
+          {b.complimentary ? (
+            <div>
+              <dt className="text-slate-400">Free call</dt>
+              <dd className="text-slate-100 break-words">
+                Booked with a personal link from the support desk
+                {b.support_ref ? (
+                  <>
+                    {' '}(conversation{' '}
+                    <a href={`#support/${encodeURIComponent(b.support_ref)}`} className="text-cyan-400 hover:underline">
+                      #{b.support_ref}
+                    </a>
+                    )
+                  </>
+                ) : null}
+                . Nothing is charged; it closes by itself after the call.
+              </dd>
+            </div>
+          ) : (
+            <>
+              <div>
+                <dt className="text-slate-400">Tier and rate</dt>
+                <dd className="text-slate-100">
+                  {tierName(b.tier, b.tier_label)} · {money(b.rate_cents_per_hour)} per hour
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-400">Booked amount · no-show / late fee</dt>
+                <dd className="text-slate-100 tabular-nums">
+                  {money(b.total_cents)} · {money(b.fee_cents)} ({feePct}%)
+                </dd>
+              </div>
+            </>
+          )}
           <div>
             <dt className="text-slate-400">Payment</dt>
             <dd className="text-slate-100 break-words">
