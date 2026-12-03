@@ -100,7 +100,7 @@ def test_booking_holds_the_time_and_opens_the_card_page(client, env):
     assert set(v) == {
         "ref", "status", "start", "minutes", "timezone", "tier_label", "total_cents", "fee_cents",
         "free_cancel_until", "meet_url", "can_cancel", "cancel_fee_cents", "charged_cents",
-        "card_brand", "card_last4", "can_replace_card", "card_problem",
+        "card_brand", "card_last4", "can_replace_card", "card_problem", "complimentary",
     }
     assert v["status"] == "pending_card" and v["start"] == iso(START) and v["total_cents"] == 11_100
     assert v["meet_url"] is None and v["charged_cents"] is None and v["card_last4"] is None
