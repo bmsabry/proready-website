@@ -11,6 +11,12 @@
  *     (those turns appear in the thread, labelled)
  *   - "Draft a reply" fills the composer for you to edit
  *   - "Re-triage" re-runs classification after you've edited the notes
+ *
+ * "Free-call link" puts a personal link in the reply that lets this
+ * customer book one free consulting call (no fees, no card). The server
+ * adds a footnote to the email saying the link is theirs alone, books one
+ * call and expires a week after the email is sent; the link does nothing
+ * until the reply carrying it goes out (consult_invites.py).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -21,6 +27,7 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  Gift,
   Inbox,
   Loader2,
   Mail,
@@ -40,6 +47,8 @@ import {
   plainTextToEmailHtml,
   reportError,
   SUPPORT_STATUS_LABEL,
+  type FreeCallLink,
+  type FreeCallMade,
   type SupportAiHealth,
   type SupportDraft,
   type SupportSettings,
@@ -747,6 +756,12 @@ function TicketThread({
   const [busy, setBusy] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
+  // Free-call links put in this reply: their URL -> the footnote the email
+  // will carry. Shown under the composer while the link is still in it.
+  const [freeOpen, setFreeOpen] = useState(false);
+  const [freeBusy, setFreeBusy] = useState<number | null>(null);
+  const [freeNotes, setFreeNotes] = useState<Record<string, string>>({});
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -790,6 +805,7 @@ function TicketThread({
       if (res.delivered) {
         setReply('');
         setGaps([]);
+        setFreeNotes({});
         flashFor(
           close
             ? 'Reply sent and the conversation closed.'
@@ -819,12 +835,51 @@ function TicketThread({
       setReply(htmlToEditableText(res.reply_html));
       setRawHtml(false);
       setGaps(res.needs_from_admin ?? []);
+      if (res.free_call) {
+        const made = res.free_call;
+        setFreeNotes((prev) => ({ ...prev, [made.url]: made.footnote_preview }));
+      }
       setInstruction('');
       composerRef.current?.focus();
     } catch (e) {
       reportError(e, onAuthError, setError);
     } finally {
       setDrafting(false);
+    }
+  }
+
+  /** Put text where the cursor is in the composer (or at the end). */
+  function insertAtCursor(text: string) {
+    const el = composerRef.current;
+    setReply((cur) => {
+      const start = el ? el.selectionStart ?? cur.length : cur.length;
+      const end = el ? el.selectionEnd ?? cur.length : cur.length;
+      const before = cur.slice(0, start);
+      const after = cur.slice(end);
+      const pad = before && !before.endsWith('\n') ? '\n\n' : '';
+      const tail = after && !after.startsWith('\n') ? '\n\n' : '';
+      return `${before}${pad}${text}${tail}${after}`;
+    });
+  }
+
+  async function addFreeCall(minutes: number) {
+    setFreeBusy(minutes);
+    setError(null);
+    try {
+      const made = await api<FreeCallMade>(
+        `/api/admin/support/tickets/${encodeURIComponent(ticketRef)}/free-call`,
+        { method: 'POST', body: JSON.stringify({ minutes }) },
+      );
+      const line = `Book your free ${made.minutes}-minute call here: ${made.url}`;
+      insertAtCursor(rawHtml ? `<p>Book your free ${made.minutes}-minute call here: <a href="${made.url}">${made.url}</a></p>` : line);
+      setFreeNotes((prev) => ({ ...prev, [made.url]: made.footnote_preview }));
+      setFreeOpen(false);
+      composerRef.current?.focus();
+      void load();
+    } catch (e) {
+      reportError(e, onAuthError, setError);
+    } finally {
+      setFreeBusy(null);
     }
   }
 
@@ -895,6 +950,10 @@ function TicketThread({
   }
 
   const t = data.ticket;
+  const freeLengths = data.free_call_minutes?.length ? data.free_call_minutes : [30, 60, 90, 120];
+  // The footnotes this reply will carry: links made here and still in the text.
+  const freeInReply = Object.entries(freeNotes).filter(([url]) => reply.includes(url));
+  const unknownFreeLink = /\/consult\/free\//.test(reply) && freeInReply.length === 0;
 
   return (
     <div className="space-y-4">
@@ -1009,6 +1068,40 @@ function TicketThread({
               </div>
             )}
 
+            {/* A personal free-call link for this customer: no fees, no card. */}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setFreeOpen((v) => !v)}
+                disabled={!t.submitter_email}
+                aria-expanded={freeOpen}
+                title="Add a personal link that lets this customer book one free call (no fees)"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-200 bg-emerald-500/10 hover:bg-emerald-500/20 disabled:opacity-40 transition-colors"
+              >
+                <Gift className="w-3.5 h-3.5" />
+                Free-call link
+              </button>
+              {freeOpen && (
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Length of the free call">
+                  <span className="text-slate-400">Call length:</span>
+                  {freeLengths.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => void addFreeCall(m)}
+                      disabled={freeBusy !== null}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-200 hover:border-emerald-500/50 hover:text-white disabled:opacity-50"
+                    >
+                      {freeBusy === m ? <Loader2 className="w-3.5 h-3.5 animate-spin inline" /> : `${m} min`}
+                    </button>
+                  ))}
+                  <span className="text-slate-500">
+                    Personal to {t.submitter_email}; books one call; expires 7 days after you send.
+                  </span>
+                </div>
+              )}
+            </div>
+
             <textarea
               ref={composerRef}
               value={reply}
@@ -1017,6 +1110,21 @@ function TicketThread({
               placeholder="Write your reply. Plain text is fine — it's converted to email HTML."
               className="w-full bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 placeholder:text-slate-600 font-mono focus:outline-none focus:border-cyan-500/50"
             />
+
+            {(freeInReply.length > 0 || unknownFreeLink) && (
+              <div className="text-xs bg-emerald-950/30 border border-emerald-900/50 text-emerald-100/90 rounded-lg px-3 py-2 space-y-1">
+                <div className="font-medium text-emerald-200">Footnote added to this email when you send it:</div>
+                {freeInReply.map(([url, preview]) => (
+                  <p key={url} className="text-emerald-100/80">{preview}</p>
+                ))}
+                {unknownFreeLink && (
+                  <p className="text-emerald-100/80">
+                    The free-call link in this reply gets its footnote (personal, one call, expires 7 days after
+                    sending) when it goes out.
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-4 text-xs text-slate-400">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -1101,6 +1209,7 @@ function TicketThread({
             loading={loading}
           />
           <CustomerCard detail={data} />
+          <FreeCallsCard links={data.free_calls ?? []} />
           <TimelineCard detail={data} />
         </div>
       </div>
@@ -1404,7 +1513,54 @@ const EVENT_LABEL: Record<string, string> = {
   spam_flagged: 'Flagged as spam',
   reopened: 'Reopened',
   ai_draft: 'AI drafted a reply',
+  free_call_link: 'Free-call link made',
 };
+
+const FREE_STATE: Record<string, { label: string; tone: string }> = {
+  draft: { label: 'not sent', tone: 'text-slate-400' },
+  open: { label: 'active', tone: 'text-emerald-300' },
+  booked: { label: 'call booked', tone: 'text-cyan-300' },
+  used: { label: 'call taken place', tone: 'text-slate-300' },
+  expired: { label: 'expired', tone: 'text-slate-500' },
+  withdrawn: { label: 'withdrawn', tone: 'text-slate-500' },
+};
+
+/** The free-call links made on this conversation, and where each stands. */
+function FreeCallsCard({ links }: { links: FreeCallLink[] }) {
+  if (!links.length) return null;
+  return (
+    <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4">
+      <div className="flex items-center gap-2 mb-2">
+        <Gift className="w-4 h-4 text-emerald-300" />
+        <h3 className="text-sm font-semibold text-white">Free-call links</h3>
+      </div>
+      <ul className="space-y-2.5">
+        {links.map((l) => {
+          const st = FREE_STATE[l.state] ?? { label: l.state, tone: 'text-slate-400' };
+          let detail = '';
+          if (l.state === 'draft') detail = 'Does nothing until a reply carrying it is sent.';
+          else if (l.state === 'open' && l.expires_at) detail = `Works until ${formatDate(l.expires_at)}.`;
+          else if (l.state === 'expired' && l.expires_at) detail = `Expired ${formatDate(l.expires_at)}.`;
+          return (
+            <li key={l.code} className="text-xs">
+              <div className="flex flex-wrap items-center gap-x-2">
+                <span className="text-slate-200">{l.minutes} min</span>
+                <span className={st.tone}>{st.label}</span>
+                <span className="font-mono text-slate-600">{l.code}</span>
+              </div>
+              {detail && <div className="text-slate-500">{detail}</div>}
+              {l.booking && (l.state === 'booked' || l.state === 'used') && (
+                <a href={`#consult/booking/${l.booking.id}`} className="text-cyan-400 hover:underline">
+                  Call {l.booking.start ? formatDate(l.booking.start) : ''} · {l.booking.ref}
+                </a>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
 
 function TimelineCard({ detail }: { detail: SupportTicketDetail }) {
   const [open, setOpen] = useState(false);
