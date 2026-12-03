@@ -9,6 +9,13 @@ Public, no sign-in (a booking is reached with its reference and manage token):
   POST /api/consult/booking/{ref}/cancel     cancel it
   POST /api/consult/booking/{ref}/card       a card page (finish, or replace)
 
+A free call, with a personal link from the support desk (the token is the
+link's last part; consult_invites.py):
+
+  GET  /api/consult/free/{token}?tz=IANA     what the link allows now, and
+                                             the open times while it can book
+  POST /api/consult/free/{token}/book        book it: confirmed at once, no card
+
 The owner's links from the post-meeting summary email (a signed token, no
 sign-in; they open in his mail app):
 
@@ -53,6 +60,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy.orm import Session
 
 from .. import consult, consult_auto
+from .. import consult_invites as invites
 from ..activity import client_ip
 from ..config import get_settings
 from ..consult_models import ConsultBooking
@@ -123,6 +131,8 @@ LIMITS = {
     "card": _Window(12, 3600),
     "cancel": _Window(20, 3600),
     "decision": _Window(60, 3600),
+    "free_view": _Window(120, 300),
+    "free_book": _Window(10, 3600),
     # A decision request whose token is not one of ours (made up, changed,
     # incomplete) is counted here, never in the bucket above: whoever sends
     # such requests "from" the owner's address cannot use up the allowance
@@ -308,6 +318,69 @@ def booking_card(ref: str, body: TokenIn, request: Request, db: Session = Depend
     except consult.ConsultError as exc:
         raise _refuse(exc) from exc
     return _no_store({"checkout_url": url})
+
+
+# -----------------------------------------------------------------------------
+# Free calls (a personal link from the support desk)
+# -----------------------------------------------------------------------------
+
+def _invite_or_404(db: Session, token: str):
+    invite = invites.find(db, token[:120])
+    if invite is None:
+        raise HTTPException(
+            status_code=404,
+            detail="This link is not valid. Please use the link exactly as it appears in your email.",
+        )
+    return invite
+
+
+@public_router.get("/free/{token}")
+def free_invite(token: str, request: Request, tz: str = "", db: Session = Depends(get_db)) -> JSONResponse:
+    _limit(request, "free_view")
+    invite = _invite_or_404(db, token)
+    return _no_store(invites.public_out(db, invite, tz[:64]))
+
+
+class FreeBookIn(BaseModel):
+    start: datetime
+    full_name: str = Field(min_length=2, max_length=200)
+    email: EmailStr
+    company: Optional[str] = Field(default="", max_length=200)
+    phone: Optional[str] = Field(default="", max_length=40)
+    topic: str = Field(min_length=3, max_length=4000)
+    timezone: str = Field(min_length=1, max_length=64)
+
+    @field_validator("full_name", "topic", mode="before")
+    @classmethod
+    def _strip(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_zone(cls, value: str) -> str:
+        if not consult.valid_zone(value):
+            raise ValueError("Unknown time zone.")
+        return value.strip()
+
+
+@public_router.post("/free/{token}/book")
+def free_book(token: str, body: FreeBookIn, request: Request, db: Session = Depends(get_db)) -> JSONResponse:
+    _limit(request, "free_book")
+    _invite_or_404(db, token)
+    try:
+        booking, manage = consult.create_free_booking(
+            db, token=token[:120], start=body.start, email=str(body.email), full_name=body.full_name,
+            topic=body.topic, timezone_name=body.timezone, company=body.company or "",
+            phone=body.phone or "", ip=_ip(request), user_agent=request.headers.get("user-agent", ""),
+        )
+    except consult.ConsultError as exc:
+        raise _refuse(exc) from exc
+    return _no_store({
+        "ref": booking.ref, "manage_token": manage,
+        "manage_url": consult.booking_url(booking, manage),
+        "start": consult._iso(booking.start_at), "minutes": booking.minutes,
+        "meet_url": booking.meet_url or None,
+    })
 
 
 # -----------------------------------------------------------------------------
