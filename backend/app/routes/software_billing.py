@@ -1,15 +1,20 @@
 """Desktop software trials, license activation, Stripe Checkout & Billing Portal."""
 from __future__ import annotations
 
+import ipaddress
 import logging
+import threading
+import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..activity import client_ip
 from ..config import get_settings
 from ..db import get_db
 from ..deps import require_admin
@@ -25,6 +30,7 @@ from ..software_licensing import (
     activate_machine_seat,
     generate_license_key,
     handle_software_stripe_event,
+    issue_license_status_token,
     issue_license_token,
     issue_trial_token,
     mask_license_key,
@@ -44,6 +50,96 @@ admin_router = APIRouter(
 )
 
 ALLOWED_PRODUCTS = frozenset({"pro3dworks"})
+
+
+# ---------------------------------------------------------------------------
+# Sliding-window rate limiting on public /api/software/* endpoints
+# ---------------------------------------------------------------------------
+
+
+class _Window:
+    """At most `limit` hits per `seconds` for one key."""
+
+    def __init__(self, limit: int, seconds: int):
+        self.limit, self.seconds = limit, seconds
+        self._hits: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            if len(self._hits) > 5000:
+                for k in [
+                    k for k, q in self._hits.items() if not q or q[-1] <= now - self.seconds
+                ]:
+                    del self._hits[k]
+            q = self._hits.setdefault(key, deque())
+            while q and q[0] <= now - self.seconds:
+                q.popleft()
+            if len(q) >= self.limit:
+                return False
+            q.append(now)
+            return True
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+
+
+SOFTWARE_RATE_LIMITS: dict[str, _Window] = {
+    "plans": _Window(120, 60),
+    "trial_ip": _Window(15, 3600),
+    "trial_email": _Window(6, 3600),
+    "activate_ip": _Window(30, 300),
+    "refresh_ip": _Window(60, 300),
+    "deactivate_ip": _Window(30, 300),
+    "checkout_ip": _Window(20, 300),
+    "checkout_email": _Window(10, 3600),
+    "checkout_status_ip": _Window(60, 300),
+    "portal_ip": _Window(15, 3600),
+    "portal_email": _Window(6, 3600),
+}
+
+
+def reset_rate_limits() -> None:
+    """Clear all in-memory software rate-limit windows (used by tests)."""
+    for window in SOFTWARE_RATE_LIMITS.values():
+        window.reset()
+
+
+def _address(text: str) -> str:
+    try:
+        return str(ipaddress.ip_address((text or "").strip()))
+    except ValueError:
+        return ""
+
+
+def _ip(request: Request) -> str:
+    for said in (
+        request.headers.get("cf-connecting-ip") or "",
+        client_ip(request.headers, ""),
+        request.client.host if request.client else "",
+    ):
+        address = _address(said)
+        if address:
+            return address
+    return "unknown"
+
+
+def _limit_key(bucket: str, key: str) -> None:
+    window = SOFTWARE_RATE_LIMITS[bucket]
+    if not window.allow(key):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests in a short time. Please wait a few minutes and try again.",
+            headers={"Retry-After": str(window.seconds)},
+        )
+
+
+def _limit_ip(request: Optional[Request], bucket: str) -> None:
+    if request is None:
+        return
+    _limit_key(bucket, _ip(request))
 
 
 def _validate_product(product: str) -> str:
@@ -124,6 +220,7 @@ class LicenseActivateIn(BaseModel):
     machine_id: str = Field(min_length=8, max_length=128)
     machine_name: str = Field(default="", max_length=200)
     app_version: str = Field(default="", max_length=32)
+    build_epoch: Optional[int] = Field(default=None, ge=0)
 
 
 class LicenseDeactivateIn(BaseModel):
@@ -155,6 +252,8 @@ class AdminCompLicenseIn(BaseModel):
     max_seats: Optional[int] = Field(default=None, ge=1, le=500)
     days_valid: Optional[int] = Field(default=None, ge=1, le=3650)
     allow_offline_file: Optional[bool] = None
+    machine_ids: Optional[list[str]] = None
+    allow_wildcard: bool = False
     notes: str = Field(default="", max_length=1000)
     send_email_to_user: bool = False
 
@@ -169,7 +268,8 @@ class AdminRevokeIn(BaseModel):
 
 
 @public_router.get("/plans")
-def get_plans(product: str = "pro3dworks") -> dict:
+def get_plans(request: Request, product: str = "pro3dworks") -> dict:
+    _limit_ip(request, "plans")
     clean = _validate_product(product)
     settings = get_settings()
     plans = [
@@ -200,7 +300,11 @@ def get_plans(product: str = "pro3dworks") -> dict:
 
 
 @public_router.post("/trial/start")
-def start_trial(body: TrialStartIn, db: Session = Depends(get_db)) -> dict:
+def start_trial(
+    body: TrialStartIn, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    _limit_ip(request, "trial_ip")
+    _limit_key("trial_email", str(body.email).strip().lower())
     product = _validate_product(body.product)
     outcome, row, meta = start_or_resume_trial(
         db,
@@ -250,7 +354,10 @@ def start_trial(body: TrialStartIn, db: Session = Depends(get_db)) -> dict:
 
 
 @public_router.post("/license/activate")
-def activate_license(body: LicenseActivateIn, db: Session = Depends(get_db)) -> dict:
+def activate_license(
+    body: LicenseActivateIn, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    _limit_ip(request, "activate_ip")
     product = _validate_product(body.product)
     key = body.license_key.strip().upper()
     lic = db.execute(
@@ -277,6 +384,21 @@ def activate_license(body: LicenseActivateIn, db: Session = Depends(get_db)) -> 
                 "Billing Portal or purchase a new plan."
             ),
         )
+    if (
+        lic.plan == "perpetual"
+        and body.build_epoch is not None
+        and lic.updates_until is not None
+    ):
+        updates_dt = _ensure_utc(lic.updates_until)
+        if updates_dt is not None and body.build_epoch > int(updates_dt.timestamp()):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "This Pro3DWorks build was released after this Perpetual license's "
+                    "updates cutoff. Install a build within your updates window or "
+                    "renew updates to activate."
+                ),
+            )
 
     ok, reason, used_seats = activate_machine_seat(
         db,
@@ -295,7 +417,11 @@ def activate_license(body: LicenseActivateIn, db: Session = Depends(get_db)) -> 
             ),
         )
 
-    token = issue_license_token(lic, machine_id=body.machine_id.strip().lower())
+    token = issue_license_token(
+        lic,
+        machine_id=body.machine_id.strip().lower(),
+        online_perpetual=(lic.plan == "perpetual"),
+    )
     return {
         "ok": True,
         "activation": reason,
@@ -308,7 +434,10 @@ def activate_license(body: LicenseActivateIn, db: Session = Depends(get_db)) -> 
 
 
 @public_router.post("/license/refresh")
-def refresh_license(body: LicenseActivateIn, db: Session = Depends(get_db)) -> dict:
+def refresh_license(
+    body: LicenseActivateIn, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    _limit_ip(request, "refresh_ip")
     product = _validate_product(body.product)
     key = body.license_key.strip().upper()
     clean_machine = body.machine_id.strip().lower()
@@ -333,17 +462,37 @@ def refresh_license(body: LicenseActivateIn, db: Session = Depends(get_db)) -> d
             "ok": True,
             "entitled": False,
             "status": "revoked",
-            "token": None,
+            "token": issue_license_status_token(
+                lic, machine_id=clean_machine, status="revoked"
+            ),
             "seats_used": len(active_rows),
             "max_seats": lic.max_seats,
         }
+
+    entitled = _is_license_entitled(lic)
+    if not entitled:
+        non_entitled_status = "canceled" if lic.status == "canceled" else "expired"
+        return {
+            "ok": True,
+            "entitled": False,
+            "status": non_entitled_status,
+            "token": issue_license_status_token(
+                lic, machine_id=clean_machine, status=non_entitled_status
+            ),
+            "seats_used": len(active_rows),
+            "max_seats": lic.max_seats,
+            "license": _license_summary(lic, len(active_rows)),
+        }
+
     seat = next((r for r in active_rows if r.machine_id == clean_machine), None)
     if seat is None:
         return {
             "ok": True,
             "entitled": False,
             "status": "seat_deactivated",
-            "token": None,
+            "token": issue_license_status_token(
+                lic, machine_id=clean_machine, status="seat_deactivated"
+            ),
             "seats_used": len(active_rows),
             "max_seats": lic.max_seats,
         }
@@ -353,11 +502,14 @@ def refresh_license(body: LicenseActivateIn, db: Session = Depends(get_db)) -> d
         seat.app_version = body.app_version.strip()[:32]
     db.commit()
 
-    entitled = _is_license_entitled(lic)
-    token = issue_license_token(lic, machine_id=clean_machine) if entitled else None
+    token = issue_license_token(
+        lic,
+        machine_id=clean_machine,
+        online_perpetual=(lic.plan == "perpetual"),
+    )
     return {
         "ok": True,
-        "entitled": entitled,
+        "entitled": True,
         "status": lic.status,
         "token": token,
         "seats_used": len(active_rows),
@@ -367,7 +519,12 @@ def refresh_license(body: LicenseActivateIn, db: Session = Depends(get_db)) -> d
 
 
 @public_router.post("/license/deactivate")
-def deactivate_license(body: LicenseDeactivateIn, db: Session = Depends(get_db)) -> dict:
+def deactivate_license(
+    body: LicenseDeactivateIn,
+    request: Request = None,  # type: ignore[assignment]
+    db: Session = Depends(get_db),
+) -> dict:
+    _limit_ip(request, "deactivate_ip")
     product = _validate_product(body.product)
     key = body.license_key.strip().upper()
     clean_machine = body.machine_id.strip().lower()
@@ -400,8 +557,13 @@ def deactivate_license(body: LicenseDeactivateIn, db: Session = Depends(get_db))
 
 @public_router.post("/checkout")
 def create_software_checkout(
-    body: SoftwareCheckoutIn, db: Session = Depends(get_db)  # noqa: ARG001
+    body: SoftwareCheckoutIn,
+    request: Request,
+    db: Session = Depends(get_db),  # noqa: ARG001
 ) -> dict:
+    _limit_ip(request, "checkout_ip")
+    if body.email:
+        _limit_key("checkout_email", str(body.email).strip().lower())
     product = _validate_product(body.product)
     plan_info = PLAN_CATALOG.get(body.plan)
     if plan_info is None or plan_info["product"] != product:
@@ -477,7 +639,10 @@ def create_software_checkout(
 
 
 @public_router.get("/checkout/{session_id}")
-def software_checkout_status(session_id: str, db: Session = Depends(get_db)) -> dict:
+def software_checkout_status(
+    session_id: str, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    _limit_ip(request, "checkout_status_ip")
     settings = get_settings()
     lic = db.execute(
         select(SoftwareLicense).where(
@@ -488,10 +653,25 @@ def software_checkout_status(session_id: str, db: Session = Depends(get_db)) -> 
         return {"status": "pending", "paid": False}
     info = PLAN_CATALOG.get(lic.plan, {})
     entitled_view = lic.status in ("active", "past_due")
+    now = datetime.now(timezone.utc)
+    created_at = _ensure_utc(lic.created_at)
+    within_reveal_window = (
+        created_at is not None and (now - created_at) <= timedelta(minutes=60)
+    )
+    if not entitled_view:
+        exposed_key = None
+        key_masked = False
+    elif within_reveal_window:
+        exposed_key = lic.license_key
+        key_masked = False
+    else:
+        exposed_key = mask_license_key(lic.license_key)
+        key_masked = True
     return {
         "paid": entitled_view,
         "status": lic.status,
-        "license_key": lic.license_key if entitled_view else None,
+        "license_key": exposed_key,
+        "license_key_masked": key_masked,
         "plan": lic.plan,
         "plan_label": info.get("label", lic.plan),
         "email": lic.email,
@@ -504,14 +684,22 @@ def software_checkout_status(session_id: str, db: Session = Depends(get_db)) -> 
 
 
 @public_router.post("/billing-portal")
-def create_billing_portal(body: BillingPortalIn, db: Session = Depends(get_db)) -> dict:
+def create_billing_portal(
+    body: BillingPortalIn, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    _limit_ip(request, "portal_ip")
+    if body.email:
+        _limit_key("portal_email", str(body.email).strip().lower())
     settings = get_settings()
     stripe = checkout_routes._stripe()
 
     key = body.license_key.strip().upper()
     if key:
         lic = db.execute(
-            select(SoftwareLicense).where(SoftwareLicense.license_key == key)
+            select(SoftwareLicense).where(
+                SoftwareLicense.license_key == key,
+                SoftwareLicense.status != "revoked",
+            )
         ).scalar_one_or_none()
         if lic is None or not lic.stripe_customer_id:
             raise HTTPException(
@@ -641,6 +829,26 @@ def admin_issue_comp_license(
     if plan_info is None:
         raise HTTPException(status_code=404, detail="Unknown plan.")
 
+    effective_max_seats = int(body.max_seats or plan_info["max_seats"])
+    clean_machine_ids: Optional[list[str]] = None
+    if body.machine_ids is not None:
+        clean_machine_ids = list(
+            dict.fromkeys(m.strip().lower() for m in body.machine_ids if m and m.strip())
+        )
+        if not clean_machine_ids:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="machine_ids cannot be empty when provided.",
+            )
+        if len(clean_machine_ids) > effective_max_seats:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Requested {len(clean_machine_ids)} machine IDs exceeds max_seats "
+                    f"({effective_max_seats})."
+                ),
+            )
+
     settings = get_settings()
     now = datetime.now(timezone.utc)
     lic_key = generate_license_key()
@@ -664,7 +872,7 @@ def admin_issue_comp_license(
         email=str(body.email).strip().lower(),
         full_name=body.full_name.strip()[:200],
         company=body.company.strip()[:200],
-        max_seats=int(body.max_seats or plan_info["max_seats"]),
+        max_seats=effective_max_seats,
         amount_cents=0,
         currency="usd",
         current_period_end=period_end,
@@ -705,25 +913,87 @@ def admin_issue_comp_license(
 
     out = _license_summary(lic, 0)
     if lic.allow_offline_file:
-        out["offline_token"] = issue_license_token(lic, machine_id="*")
+        if clean_machine_ids is not None:
+            out["offline_token"] = issue_license_token(
+                lic,
+                machine_id=clean_machine_ids[0],
+                machine_ids=clean_machine_ids,
+                online_perpetual=False,
+            )
+        elif body.allow_wildcard:
+            out["offline_token"] = issue_license_token(
+                lic,
+                machine_id="*",
+                online_perpetual=False,
+            )
     return out
 
 
 @admin_router.get("/licenses/{license_id}/offline-token")
 def admin_export_offline_token(
-    license_id: int, machine_id: str = "*", db: Session = Depends(get_db)
+    license_id: int,
+    machine_id: str = "",
+    machine_ids: Optional[list[str]] = Query(default=None),
+    allow_wildcard: bool = False,
+    db: Session = Depends(get_db),
 ) -> dict:
     lic = db.get(SoftwareLicense, license_id)
     if lic is None:
         raise HTTPException(status_code=404, detail="License not found.")
     if not _is_license_entitled(lic):
         raise HTTPException(status_code=409, detail="License is not currently active.")
-    target = machine_id.strip().lower() or "*"
+
+    clean_machine = machine_id.strip().lower()
+    clean_ids: Optional[list[str]] = None
+    if machine_ids is not None:
+        clean_ids = list(
+            dict.fromkeys(
+                part.strip().lower()
+                for item in machine_ids
+                for part in item.split(",")
+                if part and part.strip()
+            )
+        )
+        if not clean_ids:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="machine_ids cannot be empty when provided.",
+            )
+        if len(clean_ids) > int(lic.max_seats or 1):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Requested {len(clean_ids)} machine IDs exceeds max_seats "
+                    f"({lic.max_seats})."
+                ),
+            )
+
+    if clean_ids is not None:
+        target = clean_machine if (clean_machine and clean_machine != "*") else clean_ids[0]
+    elif clean_machine in ("", "*"):
+        if not allow_wildcard:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Offline token export requires machine_id, machine_ids, or "
+                    "explicit allow_wildcard=true."
+                ),
+            )
+        target = "*"
+    else:
+        target = clean_machine
+
     return {
         "license_key": lic.license_key,
         "machine_id": target,
+        "machine_ids": clean_ids,
         "filename": f"{lic.license_key.lower()}.p3dwlic",
-        "token": issue_license_token(lic, machine_id=target),
+        "token": issue_license_token(
+            lic,
+            machine_id=target,
+            machine_ids=clean_ids,
+            online_perpetual=False,
+        ),
     }
 
 

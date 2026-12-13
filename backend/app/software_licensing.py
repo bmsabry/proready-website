@@ -16,6 +16,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -161,6 +162,15 @@ def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.astimezone(timezone.utc)
 
 
+def _is_dev_or_test_env() -> bool:
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    if os.environ.get("ALLOW_DEV_LICENSE_KEY") == "1":
+        return True
+    env = (os.environ.get("ENVIRONMENT") or os.environ.get("APP_ENV") or "").strip().lower()
+    return env in ("dev", "test", "local", "development")
+
+
 def _private_key_from_settings() -> Ed25519PrivateKey:
     settings = get_settings()
     raw = (settings.SOFTWARE_LICENSE_SIGNING_KEY or "").strip()
@@ -171,6 +181,10 @@ def _private_key_from_settings() -> Ed25519PrivateKey:
                 "SOFTWARE_LICENSE_SIGNING_KEY must be the base64 of a 32-byte seed"
             )
         return Ed25519PrivateKey.from_private_bytes(seed)
+    if not _is_dev_or_test_env():
+        raise RuntimeError(
+            "SOFTWARE_LICENSE_SIGNING_KEY must be set outside dev/test environments"
+        )
     log.warning(
         "SOFTWARE_LICENSE_SIGNING_KEY unset — deriving software signing key from "
         "SESSION_SECRET. Set SOFTWARE_LICENSE_SIGNING_KEY in production."
@@ -255,25 +269,51 @@ def issue_trial_token(trial: SoftwareTrial) -> str:
     return sign_envelope(payload)
 
 
-def issue_license_token(lic: SoftwareLicense, *, machine_id: str) -> str:
-    settings = get_settings()
-    now = datetime.now(timezone.utc)
-    grace_days = max(1, int(settings.SOFTWARE_OFFLINE_GRACE_DAYS))
+def _normalize_machine_ids(
+    machine_ids: Optional[list[str]], max_seats: int
+) -> Optional[list[str]]:
+    if machine_ids is None:
+        return None
+    clean_ids = list(
+        dict.fromkeys(m.strip().lower() for m in machine_ids if m and m.strip())
+    )
+    if not clean_ids:
+        raise ValueError("machine_ids must not be empty when provided")
+    if len(clean_ids) > max(1, int(max_seats or 1)):
+        raise ValueError(
+            f"Requested {len(clean_ids)} machine_ids exceeds max_seats ({max_seats})"
+        )
+    return clean_ids
 
-    exp_ts: Optional[int] = None
-    grace_ts: Optional[int] = None
-    if lic.plan != "perpetual":
-        period_end = _ensure_utc(lic.current_period_end)
-        if period_end is None:
-            fallback_days = 366 if "yearly" in lic.plan else 32
-            period_end = now + timedelta(days=fallback_days)
-        exp_ts = int(period_end.timestamp())
-        if lic.status == "active":
-            grace_ts = int((period_end + timedelta(days=grace_days)).timestamp())
-        elif lic.status == "past_due":
-            grace_ts = int((period_end + timedelta(days=grace_days)).timestamp())
+
+def issue_license_status_token(
+    lic: SoftwareLicense,
+    *,
+    machine_id: str,
+    status: Optional[str] = None,
+) -> str:
+    """Sign a P3DW1 status token (e.g. revoked, expired, canceled, seat_deactivated)."""
+    now = datetime.now(timezone.utc)
+    now_ts = int(now.timestamp())
+    effective_status = (status or lic.status or "revoked").strip().lower()
+    period_end = _ensure_utc(lic.current_period_end)
+
+    if effective_status == "revoked":
+        exp_ts: Optional[int] = now_ts
+        grace_ts: Optional[int] = now_ts
+    elif lic.plan == "perpetual" and effective_status not in (
+        "expired",
+        "canceled",
+        "seat_deactivated",
+    ):
+        exp_ts = None
+        grace_ts = None
+    else:
+        if period_end is not None and int(period_end.timestamp()) <= now_ts:
+            exp_ts = int(period_end.timestamp())
         else:
-            grace_ts = exp_ts
+            exp_ts = now_ts
+        grace_ts = exp_ts
 
     updates_dt = _ensure_utc(lic.updates_until)
     payload = {
@@ -281,11 +321,11 @@ def issue_license_token(lic: SoftwareLicense, *, machine_id: str) -> str:
         "product": lic.product,
         "kind": "license",
         "plan": lic.plan,
-        "status": lic.status,
+        "status": effective_status,
         "license_key": lic.license_key,
         "email": lic.email,
         "machine_id": machine_id,
-        "iat": int(now.timestamp()),
+        "iat": now_ts,
         "exp": exp_ts,
         "grace_until": grace_ts,
         "updates_until": int(updates_dt.timestamp()) if updates_dt else None,
@@ -293,6 +333,65 @@ def issue_license_token(lic: SoftwareLicense, *, machine_id: str) -> str:
         "max_seats": int(lic.max_seats or 3),
         "issuer": "ProReadyEngineer LLC",
     }
+    return sign_envelope(payload)
+
+
+def issue_license_token(
+    lic: SoftwareLicense,
+    *,
+    machine_id: str,
+    machine_ids: Optional[list[str]] = None,
+    online_perpetual: bool = False,
+) -> str:
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    now_ts = int(now.timestamp())
+    grace_days = max(1, int(settings.SOFTWARE_OFFLINE_GRACE_DAYS))
+
+    clean_ids = _normalize_machine_ids(machine_ids, int(lic.max_seats or 3))
+    effective_machine_id = machine_id
+    if clean_ids is not None and (not effective_machine_id or effective_machine_id == "*"):
+        effective_machine_id = clean_ids[0]
+
+    exp_ts: Optional[int] = None
+    grace_ts: Optional[int] = None
+    recheck_ts: Optional[int] = None
+    if lic.plan != "perpetual":
+        period_end = _ensure_utc(lic.current_period_end)
+        if period_end is None:
+            fallback_days = 366 if "yearly" in lic.plan else 32
+            period_end = now + timedelta(days=fallback_days)
+        exp_ts = int(period_end.timestamp())
+        if lic.status in ("active", "past_due"):
+            grace_ts = int((period_end + timedelta(days=grace_days)).timestamp())
+        else:
+            grace_ts = exp_ts
+    elif online_perpetual and effective_machine_id != "*" and lic.status == "active":
+        recheck_ts = now_ts + 30 * 86400
+        grace_ts = recheck_ts + 7 * 86400
+
+    updates_dt = _ensure_utc(lic.updates_until)
+    payload: dict[str, Any] = {
+        "v": 1,
+        "product": lic.product,
+        "kind": "license",
+        "plan": lic.plan,
+        "status": lic.status,
+        "license_key": lic.license_key,
+        "email": lic.email,
+        "machine_id": effective_machine_id,
+        "iat": now_ts,
+        "exp": exp_ts,
+        "grace_until": grace_ts,
+        "updates_until": int(updates_dt.timestamp()) if updates_dt else None,
+        "valid_major": int(lic.valid_major_version or CURRENT_MAJOR_VERSION),
+        "max_seats": int(lic.max_seats or 3),
+        "issuer": "ProReadyEngineer LLC",
+    }
+    if recheck_ts is not None:
+        payload["recheck_after"] = recheck_ts
+    if clean_ids is not None:
+        payload["machine_ids"] = clean_ids
     return sign_envelope(payload)
 
 
@@ -723,7 +822,12 @@ def fulfill_software_checkout(db: Session, session_obj: dict[str, Any]) -> Optio
             template="software_admin_sale",
         )
 
-    log.info("Fulfilled software license %s (%s) for %s", lic.license_key, plan, email)
+    log.info(
+        "Fulfilled software license %s (%s) for %s",
+        mask_license_key(lic.license_key),
+        plan,
+        email,
+    )
     return lic
 
 
@@ -823,7 +927,7 @@ def handle_software_stripe_event(
             log.info(
                 "Ignoring %s for revoked software license %s (sub %s)",
                 event_type,
-                lic.license_key,
+                mask_license_key(lic.license_key),
                 sub_id,
             )
             return True
@@ -876,7 +980,7 @@ def handle_software_stripe_event(
             log.info(
                 "Ignoring %s for revoked software license %s (sub %s)",
                 event_type,
-                lic.license_key,
+                mask_license_key(lic.license_key),
                 sub_id,
             )
             return True
@@ -905,21 +1009,77 @@ def handle_software_stripe_event(
         return True
 
     if event_type in ("charge.refunded", "charge.dispute.created"):
-        pi = str(obj.get("payment_intent") or "").strip()
-        if not pi:
-            return False
         if event_type == "charge.refunded":
             partial = obj.get("refunded") is False and int(obj.get("amount_refunded") or 0) < int(obj.get("amount") or 0)
             if partial:
                 return False
-        lic = db.execute(
-            select(SoftwareLicense).where(SoftwareLicense.stripe_payment_intent_id == pi)
-        ).scalar_one_or_none()
+
+        charge_obj = obj.get("charge") if isinstance(obj.get("charge"), dict) else {}
+        inv_obj = (
+            obj.get("invoice")
+            if isinstance(obj.get("invoice"), dict)
+            else charge_obj.get("invoice")
+            if isinstance(charge_obj.get("invoice"), dict)
+            else {}
+        )
+        pi = _pi_id_from_value(obj.get("payment_intent")) or _pi_id_from_value(
+            charge_obj.get("payment_intent")
+        )
+        sub_id = (
+            str(obj.get("subscription") or "").strip()
+            or str(charge_obj.get("subscription") or "").strip()
+            or _extract_invoice_subscription_id(inv_obj)
+            or str((obj.get("metadata") or {}).get("subscription") or "").strip()
+        )
+        customer_id = (
+            str(obj.get("customer") or "").strip()
+            or str(charge_obj.get("customer") or "").strip()
+        )
+        if not pi and not sub_id and not customer_id:
+            return False
+
+        lic: Optional[SoftwareLicense] = None
+        if pi:
+            lic = db.execute(
+                select(SoftwareLicense).where(SoftwareLicense.stripe_payment_intent_id == pi)
+            ).scalar_one_or_none()
+        if lic is None and sub_id:
+            lic = db.execute(
+                select(SoftwareLicense).where(SoftwareLicense.stripe_subscription_id == sub_id)
+            ).scalar_one_or_none()
+        if lic is None and customer_id:
+            from .models import Order  # noqa: PLC0415
+
+            is_academy_order = bool(
+                pi
+                and db.execute(select(Order.id).where(Order.payment_ref == pi)).first()
+                is not None
+            )
+            if not is_academy_order:
+                lic = db.execute(
+                    select(SoftwareLicense)
+                    .where(
+                        SoftwareLicense.stripe_customer_id == customer_id,
+                        SoftwareLicense.status != "revoked",
+                    )
+                    .order_by(SoftwareLicense.created_at.desc(), SoftwareLicense.id.desc())
+                ).scalars().first()
+                if lic is None:
+                    lic = db.execute(
+                        select(SoftwareLicense)
+                        .where(SoftwareLicense.stripe_customer_id == customer_id)
+                        .order_by(SoftwareLicense.created_at.desc(), SoftwareLicense.id.desc())
+                    ).scalars().first()
         if lic is None:
             return False
-        lic.status = "revoked"
-        db.commit()
-        log.info("Revoked software license %s (%s)", lic.license_key, event_type)
+        if lic.status != "revoked":
+            lic.status = "revoked"
+            db.commit()
+            log.info(
+                "Revoked software license %s (%s)",
+                mask_license_key(lic.license_key),
+                event_type,
+            )
         return True
 
     return False

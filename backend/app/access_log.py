@@ -21,13 +21,18 @@ from __future__ import annotations
 import logging
 import re
 
-_SECRET = re.compile(r"([?&](?:t|token)=)[^&#\s\"']*")
+_SECRET = re.compile(r"([?&](?:t|token|session_id)=|\bsession_id=)[^&#\s\"']*")
+_CHECKOUT_PATH = re.compile(r"(/api/software/checkout/)[^/?&#\s\"']+")
 HIDDEN = "(hidden)"
 
 
 def redact(text: str) -> str:
-    """`text` with the value of every `t=` / `token=` query parameter hidden."""
-    return _SECRET.sub(lambda m: m.group(1) + HIDDEN, text) if ("t=" in text or "token=" in text) else text
+    """`text` with `t=`, `token=`, `session_id=` and software checkout session IDs hidden."""
+    if "t=" in text or "token=" in text or "session_id=" in text:
+        text = _SECRET.sub(lambda m: m.group(1) + HIDDEN, text)
+    if "/api/software/checkout/" in text:
+        text = _CHECKOUT_PATH.sub(lambda m: m.group(1) + HIDDEN, text)
+    return text
 
 
 class _RedactTokens(logging.Filter):

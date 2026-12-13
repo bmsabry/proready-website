@@ -914,11 +914,26 @@ function SoftwareLicensesSection({
   }
 
   async function downloadOfflineFile(id: number) {
+    const entry = window.prompt(
+      'Enter comma-separated Machine ID(s) to bind this offline .p3dwlic file (leave blank ONLY to export an unrestricted wildcard "*" token):',
+      '',
+    );
+    if (entry === null) return;
     setError('');
     setMsg('');
     try {
+      const ids = entry
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const qs = new URLSearchParams();
+      if (ids.length > 0) {
+        for (const mid of ids) qs.append('machine_ids', mid);
+      } else {
+        qs.set('allow_wildcard', 'true');
+      }
       const res = await api<{ filename: string; token: string; license_key: string }>(
-        `/api/admin/software/licenses/${id}/offline-token`,
+        `/api/admin/software/licenses/${id}/offline-token?${qs.toString()}`,
       );
       const content = `# Pro3DWorks v3 Offline License (${res.license_key})\n${res.token}\n`;
       const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });

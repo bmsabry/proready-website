@@ -226,12 +226,13 @@ def _live_version(slug: str, stored: str | None) -> str | None:
     cached = _live_version_cache.get(slug)
     if cached is not None and now - cached[0] < _LIVE_VERSION_TTL_SECONDS:
         return cached[1] or stored
+    manifest_slug = "pro3dworks" if slug == "pro3dworks-installer" else slug
     fetched: str | None = None
     try:
         import httpx
 
         resp = httpx.get(
-            f"https://www.proreadyengineer.com/{slug}-version.json", timeout=4.0
+            f"https://www.proreadyengineer.com/{manifest_slug}-version.json", timeout=4.0
         )
         if resp.status_code == 200:
             value = str((resp.json() or {}).get("latest") or "").strip()

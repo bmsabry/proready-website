@@ -45,7 +45,7 @@ const GALLERY_TABS: GalleryTab[] = [
     alt: 'Pro3DWorks PDF Drawing to Waterjet DXF and DWG Studio showing extracted flange geometry, Topology Doctor warnings, and verified AC1015 DWG export',
     title: 'Shop-Verified PDF → DXF / DWG Conversion',
     caption:
-      'Refits Bezier curves into true G1 biarcs/CIRCLEs, strips title blocks & hatching cleanly, calibrates scanned sheets with 2-point scaling, flags thin webs & tipping slugs, and cross-verifies every DWG with dual independent engines.',
+      'Refits Bezier curves into true G1 biarcs/CIRCLEs, strips title blocks & hatching cleanly, calibrates scanned sheets with 2-point scaling, flags thin webs & tipping slugs, and round-trip verifies every DWG export.',
   },
   {
     id: 'hero',
@@ -400,7 +400,7 @@ export default function Pro3DWorksProduct() {
               {[
                 '15-day full Pro trial → Free Basic Viewer & RFQ Intake forever',
                 'Single-Part RFQ OBB stock envelope + Direct DXF Preflight gate',
-                'Dual-verified Waterjet AC1015 DWG & SendCutSend R12 DXF',
+                'Round-trip verified Waterjet AC1015 DWG & SendCutSend R12 DXF',
                 'Bundled SolidWorks & NX Native Bridge + AP242 PMI & Stack-Up',
               ].map((pt) => (
                 <div key={pt} className="flex items-start gap-2">
@@ -536,7 +536,7 @@ export default function Pro3DWorksProduct() {
               <div className="card p-3 bg-slate-900/80">
                 <Img
                   src="/Pro3DWorks_Waterjet_Studio.png"
-                  alt="Waterjet Studio dual verified AC1015 DWG export and pre-flight QA panel"
+                  alt="Waterjet Studio round-trip verified AC1015 DWG export and pre-flight QA panel"
                   className="w-full h-auto rounded-xl"
                 />
               </div>
@@ -1105,6 +1105,23 @@ export default function Pro3DWorksProduct() {
               </div>
             ))}
           </div>
+
+          {(() => {
+            const releaseNotes = (highlightsData as { notes?: string[] }).notes;
+            if (!releaseNotes || releaseNotes.length === 0) return null;
+            return (
+              <details className="mt-6 card p-5 bg-slate-900/70">
+                <summary className="cursor-pointer font-semibold text-sm text-cyan-300 select-none">
+                  Technical release notes
+                </summary>
+                <ul className="mt-3 space-y-2 text-sm text-slate-300 list-disc list-inside leading-relaxed">
+                  {releaseNotes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </details>
+            );
+          })()}
         </div>
       </section>
 
