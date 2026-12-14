@@ -1,38 +1,31 @@
 {
-  "version": "3.2.8",
-  "name": "Editable limits, labelled approximations and explicit inspection checks",
-  "summary": "Pro3DWorks v3.2.8 lets you view and change size, time and count limits, labels mesh-based values as approximate and states when a check could not evaluate.",
+  "version": "3.2.9",
+  "name": "Clearer Waterjet DXF previews, Excel BOM export and CAD checks",
+  "summary": "Pro3DWorks v3.2.9 updates the standalone viewer with clearer Waterjet DXF previews, formatted Excel BOM exports, and consistent local CAD geometry checks.",
   "highlights": [
     {
-      "title": "Every limit editable in Settings",
-      "text": "Help > Settings > Limits lists each size, time and count limit the app applies, with its unit and default. Change any of them; when a limit stops or shortens work, the message names it."
+      "title": "Waterjet DXF & PDF screening preview",
+      "text": "Preview DXF contours, hidden or frozen layers, and PDF vector sheets locally in the Free Basic viewer (DXF and DWG file export runs in the Windows desktop app)."
     },
     {
-      "title": "Approximate values are labelled",
-      "text": "Measurements and bounding boxes taken from the tessellated mesh are marked approximate, and any check that cannot evaluate displays 'not evaluated' with the reason."
+      "title": "Excel (.xlsx) & CSV BOM workbooks",
+      "text": "Export structured BOM tables as CSV or formatted .xlsx workbooks with currency and mass number formats, source tags, and summary totals."
     },
     {
-      "title": "Mass properties show what is missing",
-      "text": "Mass Properties counts bodies left out and why, BOM mass shows an unknown volume or density as unavailable, and densities come only from materials you assigned or the file states."
+      "title": "Single-part RFQ intake screening",
+      "text": "Screen STEP parts for oriented stock envelopes, solid volume, mass availability, AP242 PMI status, and drawing attachment locally in the Free Basic viewer."
     },
     {
-      "title": "DXF import finds hidden layers",
-      "text": "Direct DXF screening in the free Waterjet preview finds off or frozen layers and invisible entities, keeps them out of cut paths until approved, and reports unusable coordinates (export runs in the desktop app)."
-    },
-    {
-      "title": "Waterjet audit keeps small features",
-      "text": "The Waterjet Studio preview keeps short segments, small cutouts and arcs as drawn, and flags open contours, duplicates or gaps wider than tolerance (DXF/DWG export requires the Windows desktop app)."
-    },
-    {
-      "title": "Third-party notices in Help",
-      "text": "Help lists the third-party components bundled in the app with their licences and copyright notices."
+      "title": "Release check & third-party notices",
+      "text": "Compare running app versions via Help > Check for updates and inspect full third-party licences and copyright notices directly inside Help."
     }
   ],
   "notes": [
     "Pro tools run in the Windows desktop app with an active trial or licence; the downloaded HTML file runs the Free Basic tools.",
-    "Windows desktop app: the licence and the managed policy are checked while the app is open, Pro tools and the local bridge close when entitlement ends, and online licensing uses the Windows proxy settings and certificate store.",
-    "Windows desktop app and Native Kit: both use the helper set up for the current version or reuse the newest existing versioned helper configuration when none matches.",
-    "AI endpoints: requests are not followed across redirects, plain http to another computer needs a per-host confirmation, and an image request is sent again automatically only after a 429, 503 or 529 reply.",
+    "Windows desktop app: online-activated keys (including online perpetual keys) refresh at launch, every 6 hours, on focus return, and past expiry; imported .p3dwlic offline licences stay offline and never contact the server.",
+    "Windows desktop app: release builds restrict P3DW_LICENSE_API_BASE overrides to https://proreadyengineer.com subdomains, enforce Windows registry camelCase/snake_case policy consistency, and respect Windows proxy settings and certificate stores.",
+    "Windows Native Kit: Start-Pro3DWorks-Native.cmd requires strictly numeric helper version directories and checks all Node.js installs on PATH and standard folders for Node 20 or newer; Install-Open-CAD-Providers.ps1 honours managed offline policy.",
+    "AI endpoints: requests do not follow redirects, plain http to another computer needs per-host confirmation, and image requests retry automatically only on 429, 503 or 529 replies.",
     "All CAD geometry, RFQ intake, CNC DFM, DXF screening, Release Review, PDF-to-DXF/DWG conversion and renders run on your computer; no model is uploaded.",
     "Managed offline mode ('no_external_network') provides technical egress controls and is not a claim of organizational ISO/IEC 27001 certification or TISAX assessment.",
     "OpenCascade / occt-import-js (LGPL-2.1) is shipped in separate relinkable desktop files alongside LICENSE.md and the third-party notices; see docs/SBOM.cdx.json."

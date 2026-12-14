@@ -10,16 +10,61 @@ from py_mini_racer import MiniRacer
 from test_sim_engine import FAKE_ENGINE
 
 
-@pytest.fixture
-def runtime():
+@pytest.fixture(scope="module")
+def _module_runtime():
     ctx = MiniRacer()
     ctx.eval('var window = globalThis;')
     ctx.eval(FAKE_ENGINE)
     ctx.eval((Path(__file__).parents[1] / 'app' / 'sim_host.js').read_text(encoding='utf-8'))
+    try:
+        yield ctx
+    finally:
+        ctx.close()
+
+
+@pytest.fixture
+def runtime(_module_runtime):
+    ctx = _module_runtime
+    ctx.eval("""
+    (function () {
+      var keys = Object.getOwnPropertyNames(DLN.Engine.prototype);
+      var map = {};
+      for (var i = 0; i < keys.length; i++) {
+        map[keys[i]] = Object.getOwnPropertyDescriptor(DLN.Engine.prototype, keys[i]);
+      }
+      globalThis.__testSavedProto = { keys: keys, map: map };
+      globalThis.__testHasRespBands = Object.prototype.hasOwnProperty.call(DLN, 'respondingBands');
+      globalThis.__testSavedRespBands = DLN.respondingBands;
+    })();
+    """)
     invoke(ctx, '__new', 'one', '9FA', 'multi', 'tuning')
     invoke(ctx, '__new', 'two', '9FB', 'single', 'tuning')
-    yield ctx
-    ctx.close()
+    try:
+        yield ctx
+    finally:
+        ctx.eval("""
+        (function () {
+          var saved = globalThis.__testSavedProto;
+          if (saved) {
+            var cur = Object.getOwnPropertyNames(DLN.Engine.prototype);
+            for (var i = 0; i < cur.length; i++) {
+              if (!Object.prototype.hasOwnProperty.call(saved.map, cur[i])) {
+                delete DLN.Engine.prototype[cur[i]];
+              }
+            }
+            for (var j = 0; j < saved.keys.length; j++) {
+              Object.defineProperty(DLN.Engine.prototype, saved.keys[j], saved.map[saved.keys[j]]);
+            }
+          }
+          if (globalThis.__testHasRespBands) {
+            DLN.respondingBands = globalThis.__testSavedRespBands;
+          } else {
+            delete DLN.respondingBands;
+          }
+        })();
+        """)
+        invoke(ctx, '__drop', 'one')
+        invoke(ctx, '__drop', 'two')
 
 
 def invoke(ctx, fn, *args):

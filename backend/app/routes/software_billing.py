@@ -14,7 +14,6 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..activity import client_ip
 from ..config import get_settings
 from ..db import get_db
 from ..deps import require_admin
@@ -27,6 +26,7 @@ from ..models import SoftwareActivation, SoftwareLicense, SoftwareTrial
 from ..software_licensing import (
     CURRENT_MAJOR_VERSION,
     PLAN_CATALOG,
+    _is_license_entitled,
     activate_machine_seat,
     generate_license_key,
     handle_software_stripe_event,
@@ -91,12 +91,16 @@ SOFTWARE_RATE_LIMITS: dict[str, _Window] = {
     "trial_ip": _Window(15, 3600),
     "trial_email": _Window(6, 3600),
     "activate_ip": _Window(30, 300),
+    "activate_key": _Window(20, 300),
     "refresh_ip": _Window(60, 300),
+    "refresh_key": _Window(30, 300),
     "deactivate_ip": _Window(30, 300),
     "checkout_ip": _Window(20, 300),
     "checkout_email": _Window(10, 3600),
     "checkout_status_ip": _Window(60, 300),
+    "checkout_status_session": _Window(30, 300),
     "portal_ip": _Window(15, 3600),
+    "portal_key": _Window(10, 3600),
     "portal_email": _Window(6, 3600),
 }
 
@@ -114,16 +118,59 @@ def _address(text: str) -> str:
         return ""
 
 
+_DEFAULT_TRUSTED_PROXY_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _is_trusted_proxy(ip_str: str, settings: object) -> bool:
+    if not ip_str:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if any(addr in net for net in _DEFAULT_TRUSTED_PROXY_NETS):
+        return True
+    raw_cidrs = str(getattr(settings, "TRUSTED_PROXY_CIDRS", "") or "")
+    for entry in raw_cidrs.split(","):
+        cidr = entry.strip()
+        if not cidr:
+            continue
+        try:
+            if addr in ipaddress.ip_network(cidr, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _ip(request: Request) -> str:
-    for said in (
-        request.headers.get("cf-connecting-ip") or "",
-        client_ip(request.headers, ""),
-        request.client.host if request.client else "",
-    ):
-        address = _address(said)
-        if address:
-            return address
-    return "unknown"
+    settings = get_settings()
+    peer_raw = (request.client.host if request.client else "") or ""
+    peer_ip = _address(peer_raw)
+    if not _is_trusted_proxy(peer_ip, settings):
+        return peer_ip or peer_raw.strip() or "unknown"
+
+    if getattr(settings, "TRUST_CF_CONNECTING_IP", False):
+        cf_ip = _address(request.headers.get("cf-connecting-ip") or "")
+        if cf_ip:
+            return cf_ip
+
+    xff = request.headers.get("x-forwarded-for") or ""
+    if xff:
+        for raw_hop in reversed(xff.split(",")):
+            hop = _address(raw_hop)
+            if hop and not _is_trusted_proxy(hop, settings):
+                return hop
+    return peer_ip
 
 
 def _limit_key(bucket: str, key: str) -> None:
@@ -153,24 +200,6 @@ def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
     if dt is None:
         return None
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
-
-
-def _is_license_entitled(lic: SoftwareLicense, now: Optional[datetime] = None) -> bool:
-    settings = get_settings()
-    now = now or datetime.now(timezone.utc)
-    if lic.status == "revoked":
-        return False
-    if lic.plan == "perpetual":
-        return lic.status == "active"
-    period_end = _ensure_utc(lic.current_period_end)
-    grace_days = max(1, int(settings.SOFTWARE_OFFLINE_GRACE_DAYS))
-    if lic.status == "active":
-        return period_end is None or (period_end + timedelta(days=grace_days)) > now
-    if lic.status == "past_due":
-        return period_end is not None and (period_end + timedelta(days=grace_days)) > now
-    if lic.status == "canceled":
-        return period_end is not None and period_end > now
-    return False
 
 
 def _license_summary(lic: SoftwareLicense, used_seats: Optional[int] = None) -> dict:
@@ -360,6 +389,7 @@ def activate_license(
     _limit_ip(request, "activate_ip")
     product = _validate_product(body.product)
     key = body.license_key.strip().upper()
+    _limit_key("activate_key", key)
     lic = db.execute(
         select(SoftwareLicense).where(
             SoftwareLicense.product == product,
@@ -408,6 +438,19 @@ def activate_license(
         app_version=body.app_version,
     )
     if not ok:
+        if reason == "revoked":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This license key has been revoked.",
+            )
+        if reason == "inactive":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "This subscription is inactive or expired. Renew in the Customer "
+                    "Billing Portal or purchase a new plan."
+                ),
+            )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
@@ -440,6 +483,7 @@ def refresh_license(
     _limit_ip(request, "refresh_ip")
     product = _validate_product(body.product)
     key = body.license_key.strip().upper()
+    _limit_key("refresh_key", key)
     clean_machine = body.machine_id.strip().lower()
 
     lic = db.execute(
@@ -643,10 +687,12 @@ def software_checkout_status(
     session_id: str, request: Request, db: Session = Depends(get_db)
 ) -> dict:
     _limit_ip(request, "checkout_status_ip")
+    clean_session_id = session_id.strip()
+    _limit_key("checkout_status_session", clean_session_id)
     settings = get_settings()
     lic = db.execute(
         select(SoftwareLicense).where(
-            SoftwareLicense.stripe_checkout_session_id == session_id.strip()
+            SoftwareLicense.stripe_checkout_session_id == clean_session_id
         )
     ).scalar_one_or_none()
     if lic is None:
@@ -688,12 +734,14 @@ def create_billing_portal(
     body: BillingPortalIn, request: Request, db: Session = Depends(get_db)
 ) -> dict:
     _limit_ip(request, "portal_ip")
+    key = body.license_key.strip().upper()
+    if key:
+        _limit_key("portal_key", key)
     if body.email:
         _limit_key("portal_email", str(body.email).strip().lower())
     settings = get_settings()
     stripe = checkout_routes._stripe()
 
-    key = body.license_key.strip().upper()
     if key:
         lic = db.execute(
             select(SoftwareLicense).where(
@@ -840,6 +888,11 @@ def admin_issue_comp_license(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="machine_ids cannot be empty when provided.",
             )
+        if "*" in clean_machine_ids:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="machine_ids cannot contain wildcard '*'. Use allow_wildcard=true instead.",
+            )
         if len(clean_machine_ids) > effective_max_seats:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -942,18 +995,29 @@ def admin_export_offline_token(
         raise HTTPException(status_code=404, detail="License not found.")
     if not _is_license_entitled(lic):
         raise HTTPException(status_code=409, detail="License is not currently active.")
+    if not lic.allow_offline_file:
+        raise HTTPException(
+            status_code=409,
+            detail="Offline .p3dwlic file export is not enabled for this license.",
+        )
 
     clean_machine = machine_id.strip().lower()
     clean_ids: Optional[list[str]] = None
     if machine_ids is not None:
-        clean_ids = list(
-            dict.fromkeys(
-                part.strip().lower()
-                for item in machine_ids
-                for part in item.split(",")
-                if part and part.strip()
+        raw_ids = [
+            part.strip().lower()
+            for item in machine_ids
+            for part in item.split(",")
+            if part and part.strip()
+        ]
+        if "*" in raw_ids:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="machine_ids cannot contain wildcard '*'. Use allow_wildcard=true instead.",
             )
-        )
+        if clean_machine and clean_machine != "*":
+            raw_ids.append(clean_machine)
+        clean_ids = list(dict.fromkeys(raw_ids))
         if not clean_ids:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1001,7 +1065,12 @@ def admin_export_offline_token(
 def admin_revoke_license(
     license_id: int, body: AdminRevokeIn, db: Session = Depends(get_db)
 ) -> dict:
-    lic = db.get(SoftwareLicense, license_id)
+    lic = db.execute(
+        select(SoftwareLicense)
+        .where(SoftwareLicense.id == license_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
     if lic is None:
         raise HTTPException(status_code=404, detail="License not found.")
     lic.status = "revoked"

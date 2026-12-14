@@ -22,6 +22,7 @@ import {
 import { API_BASE } from '../../lib/academyApi';
 import { apiErrorMessage } from '../../lib/apiError';
 import { usePageMeta } from '../../lib/meta';
+import { getProductBySlug } from '../../data/products';
 import highlightsData from '../../data/pro3dworks-highlights.json';
 import Img from '../../components/Img';
 import { Reveal, SectionHeading } from '../../components/ui';
@@ -228,6 +229,13 @@ export default function Pro3DWorksProduct() {
 
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
+  const installerSize = useMemo(() => {
+    const platform = getProductBySlug('pro3dworks')?.platform ?? '';
+    const match = platform.match(/~?\d+(?:\.\d+)?\s*(?:MB|GB)/i);
+    return match ? match[0] : '~17 MB';
+  }, []);
+  const installerSizeExact = installerSize.replace(/^~/, '');
+
   useEffect(() => {
     const resetBusyOnPageShow = () => {
       setBusyPlan(null);
@@ -425,7 +433,7 @@ export default function Pro3DWorksProduct() {
                 <span className="font-mono text-cyan-300">
                   Waterjet Studio + 3D CAD Inspection Workbench
                 </span>
-                <span>17 MB Installer · Runs 100% Locally on Windows x64</span>
+                <span>{installerSizeExact} Installer · Runs 100% Locally on Windows x64</span>
               </div>
             </div>
           </div>
@@ -764,7 +772,7 @@ export default function Pro3DWorksProduct() {
               {
                 step: '01 · Day 0',
                 title: 'Install Windows x64 App',
-                body: 'Download Pro3DWorks-Setup-x64.exe (~17 MB) with zero credit card. Bundled local SolidWorks & NX Native Bridge setup sits right in the File menu.',
+                body: `Download Pro3DWorks-Setup-x64.exe (${installerSize.startsWith('~') ? installerSize : `~${installerSize}`}) with zero credit card. Bundled local SolidWorks & NX Native Bridge setup sits right in the File menu.`,
               },
               {
                 step: '02 · Days 1–15',

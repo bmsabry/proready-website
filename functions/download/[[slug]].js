@@ -29,7 +29,8 @@ const REGISTRY_TIMEOUT_MS = 6000;
 const STATIC_ASSET_PATHS = {
   pro3dworks: '/downloads/Pro3DWorks-Setup-x64.exe',
   'pro3dworks-installer': '/downloads/Pro3DWorks-Setup-x64.exe',
-  'pro3dworks-native-kit': '/downloads/Pro3DWorks-Setup-x64.exe',
+  'pro3dworks-native-kit':
+    'https://github.com/bmsabry/Pro3DWorks/releases/download/v3.2.9/Pro3DWorks-v3.2.9-Windows-Native-Kit.zip',
 };
 
 async function lookupAssetPath(slug, waitUntil) {
@@ -89,7 +90,18 @@ export async function onRequestGet(context) {
     }).catch(() => {})
   );
 
-  const assetUrl = new URL(assetPath, request.url);
+  const requestUrl = new URL(request.url);
+  const assetUrl = new URL(assetPath, requestUrl);
+  if (assetUrl.origin !== requestUrl.origin) {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: assetUrl.toString(),
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
   const filename = (assetPath.split('/').pop() || `${slug}.bin`).replace(/"/g, '');
   try {
     const asset = await env.ASSETS.fetch(new Request(assetUrl, { method: 'GET' }));

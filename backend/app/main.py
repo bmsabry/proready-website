@@ -1,8 +1,10 @@
 """FastAPI application entrypoint."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+from contextlib import asynccontextmanager
 from datetime import date
 
 from fastapi import FastAPI
@@ -16,6 +18,7 @@ from .models import Course, SoftwareProduct
 from .access_log import install as install_access_log_filter
 from .origin_guard import install as install_origin_guard
 from .progress_guard import install as install_progress_guard
+from .sim_runtime import host as sim_host
 from .routes import academy as academy_routes
 from .routes import academy_admin as academy_admin_routes
 from .routes import activity_admin as activity_admin_routes
@@ -471,13 +474,13 @@ def _seed_software_products() -> None:
                 slug="pro3dworks",
                 name="Pro3DWorks",
                 asset_path="/downloads/Pro3DWorks-Setup-x64.exe",
-                latest_version="3.2.8",
+                latest_version="3.2.9",
             ),
             SoftwareProduct(
                 slug="pro3dworks-installer",
                 name="Pro3DWorks Desktop Installer (Windows x64)",
                 asset_path="/downloads/Pro3DWorks-Setup-x64.exe",
-                latest_version="3.2.8",
+                latest_version="3.2.9",
             ),
         ]
         added = 0
@@ -501,10 +504,19 @@ _seed_software_products()
 # JSON manifests bundled in app/data/. Idempotent — safe on every boot.
 seed_academy()
 
+@asynccontextmanager
+async def _lifespan(_application: FastAPI):
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(sim_host.shutdown)
+
+
 app = FastAPI(
     title="ProReadyEngineer Training API",
     version="1.0.0",
     description="Registration + seat management for ProReadyEngineer training cohorts.",
+    lifespan=_lifespan,
 )
 
 app.add_middleware(

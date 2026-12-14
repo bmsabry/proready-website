@@ -39,13 +39,27 @@ HIDDEN = "(hidden)"
 
 # ?token=… in a sign-in link — in HTML the & arrives as &amp;.
 _SECRET_PARAM = re.compile(r"(\?|&amp;|&)(token|signature|sig)=([^&\"'\s<>]+)", re.I)
+_STRIPE_PORTAL_URL = re.compile(r"(https://billing\.stripe\.com/p/session/)[^\s\"'<>]+")
+_LICENSE_KEY = re.compile(r"P3DW-[A-Z0-9-]{8,}")
+_LICENSE_ENVELOPE = re.compile(r"P3DW1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+
+
+def _mask_key_match(m: re.Match[str]) -> str:
+    parts = m.group(0).split("-")
+    if len(parts) >= 5:
+        return f"{parts[0]}-****-****-****-{parts[-1]}"
+    return "P3DW-****"
 
 
 def redact_secrets(body: str) -> str:
-    """Blank the values of token-like URL parameters (sign-in links)."""
+    """Blank token-like URL parameters, Stripe portal session URLs, and license keys."""
     if not body:
         return ""
-    return _SECRET_PARAM.sub(lambda m: f"{m.group(1)}{m.group(2)}={HIDDEN}", body)
+    body = _SECRET_PARAM.sub(lambda m: f"{m.group(1)}{m.group(2)}={HIDDEN}", body)
+    body = _STRIPE_PORTAL_URL.sub(lambda m: f"{m.group(1)}{HIDDEN}", body)
+    body = _LICENSE_ENVELOPE.sub(f"P3DW1.{HIDDEN}.{HIDDEN}", body)
+    body = _LICENSE_KEY.sub(_mask_key_match, body)
+    return body
 
 
 # ---------------------------------------------------------------------------

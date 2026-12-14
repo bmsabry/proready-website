@@ -110,7 +110,7 @@ def test_public_software_list_has_seeded_pro3dworks(client, monkeypatch):
     row = next(p for p in products if p["slug"] == "pro3dworks")
     assert set(row) == {"slug", "name", "blurb", "latest_version", "download_count", "asset_path"}
     assert row["name"] == "Pro3DWorks"
-    assert row["latest_version"] == "3.2.8"
+    assert row["latest_version"] == "3.2.9"
     assert row["download_count"] == 0
 
 
@@ -124,7 +124,7 @@ def test_installer_slug_live_version_maps_to_pro3dworks_manifest(monkeypatch):
         status_code = 200
 
         def json(self):
-            return {"latest": "3.2.9"}
+            return {"latest": "3.2.10"}
 
     def fake_get(url, timeout=4.0):
         requested_urls.append(url)
@@ -133,8 +133,8 @@ def test_installer_slug_live_version_maps_to_pro3dworks_manifest(monkeypatch):
     software_routes._live_version_cache.clear()
     monkeypatch.setattr(httpx, "get", fake_get)
     try:
-        ver = software_routes._live_version("pro3dworks-installer", "3.2.8")
-        assert ver == "3.2.9"
+        ver = software_routes._live_version("pro3dworks-installer", "3.2.9")
+        assert ver == "3.2.10"
         assert requested_urls == ["https://www.proreadyengineer.com/pro3dworks-version.json"]
     finally:
         software_routes._live_version_cache.clear()

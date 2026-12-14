@@ -121,7 +121,8 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
         "price_setting": "STRIPE_PRICE_P3DW_SHOP_YEARLY",
         "description": (
             "Annual 5-seat fabrication shop & engineering team pack (saves 2 months vs. "
-            "monthly) with ITAR-friendly air-gapped offline activation."
+            "monthly) with offline .p3dwlic activation and managed no_external_network "
+            "egress controls for air-gapped workstations."
         ),
     },
     "perpetual": {
@@ -270,13 +271,20 @@ def issue_trial_token(trial: SoftwareTrial) -> str:
 
 
 def _normalize_machine_ids(
-    machine_ids: Optional[list[str]], max_seats: int
+    machine_ids: Optional[list[str]],
+    max_seats: int,
+    *,
+    machine_id: str = "",
 ) -> Optional[list[str]]:
     if machine_ids is None:
         return None
-    clean_ids = list(
-        dict.fromkeys(m.strip().lower() for m in machine_ids if m and m.strip())
-    )
+    raw_ids = [m.strip().lower() for m in machine_ids if m and m.strip()]
+    if "*" in raw_ids:
+        raise ValueError("machine_ids must not contain wildcard '*'")
+    clean_machine = (machine_id or "").strip().lower()
+    if clean_machine and clean_machine != "*":
+        raw_ids.append(clean_machine)
+    clean_ids = list(dict.fromkeys(raw_ids))
     if not clean_ids:
         raise ValueError("machine_ids must not be empty when provided")
     if len(clean_ids) > max(1, int(max_seats or 1)):
@@ -348,8 +356,10 @@ def issue_license_token(
     now_ts = int(now.timestamp())
     grace_days = max(1, int(settings.SOFTWARE_OFFLINE_GRACE_DAYS))
 
-    clean_ids = _normalize_machine_ids(machine_ids, int(lic.max_seats or 3))
-    effective_machine_id = machine_id
+    clean_ids = _normalize_machine_ids(
+        machine_ids, int(lic.max_seats or 3), machine_id=machine_id
+    )
+    effective_machine_id = (machine_id or "").strip().lower()
     if clean_ids is not None and (not effective_machine_id or effective_machine_id == "*"):
         effective_machine_id = clean_ids[0]
 
@@ -539,6 +549,26 @@ def _reuse_activation_seat(
     return True, "reused", used_seats
 
 
+def _is_license_entitled(
+    lic: SoftwareLicense, now: Optional[datetime] = None
+) -> bool:
+    settings = get_settings()
+    now = now or datetime.now(timezone.utc)
+    if lic.status == "revoked":
+        return False
+    if lic.plan == "perpetual":
+        return lic.status == "active"
+    period_end = _ensure_utc(lic.current_period_end)
+    grace_days = max(1, int(settings.SOFTWARE_OFFLINE_GRACE_DAYS))
+    if lic.status == "active":
+        return period_end is None or (period_end + timedelta(days=grace_days)) > now
+    if lic.status == "past_due":
+        return period_end is not None and (period_end + timedelta(days=grace_days)) > now
+    if lic.status == "canceled":
+        return period_end is not None and period_end > now
+    return False
+
+
 def activate_machine_seat(
     db: Session,
     lic: SoftwareLicense,
@@ -551,14 +581,19 @@ def activate_machine_seat(
     clean_machine = machine_id.strip().lower()
     now = datetime.now(timezone.utc)
 
-    if db.bind is not None and db.bind.dialect.name != "sqlite":
-        locked = db.execute(
-            select(SoftwareLicense)
-            .where(SoftwareLicense.id == lic.id)
-            .with_for_update()
-        ).scalar_one_or_none()
-        if locked is not None:
-            lic = locked
+    locked = db.execute(
+        select(SoftwareLicense)
+        .where(SoftwareLicense.id == lic.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if locked is None:
+        return False, "inactive", 0
+    lic = locked
+    if lic.status == "revoked":
+        return False, "revoked", 0
+    if not _is_license_entitled(lic, now=now):
+        return False, "inactive", 0
 
     active_rows = db.execute(
         select(SoftwareActivation).where(
@@ -919,7 +954,10 @@ def handle_software_stripe_event(
         if not sub_id:
             return False
         lic = db.execute(
-            select(SoftwareLicense).where(SoftwareLicense.stripe_subscription_id == sub_id)
+            select(SoftwareLicense)
+            .where(SoftwareLicense.stripe_subscription_id == sub_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         ).scalar_one_or_none()
         if lic is None:
             return False
@@ -932,7 +970,8 @@ def handle_software_stripe_event(
             )
             return True
         if event_type == "invoice.paid":
-            lic.status = "active"
+            if lic.status != "revoked":
+                lic.status = "active"
             period_ts = None
             lines = ((obj.get("lines") or {}).get("data") or [])
             if lines and isinstance(lines[0], dict):
@@ -946,7 +985,8 @@ def handle_software_stripe_event(
                 lic.stripe_payment_intent_id = pi
             db.commit()
         else:
-            lic.status = "past_due"
+            if lic.status != "revoked":
+                lic.status = "past_due"
             db.commit()
             plan_info = PLAN_CATALOG.get(lic.plan, {"label": lic.plan})
             send_email(
@@ -972,7 +1012,10 @@ def handle_software_stripe_event(
         if not sub_id:
             return False
         lic = db.execute(
-            select(SoftwareLicense).where(SoftwareLicense.stripe_subscription_id == sub_id)
+            select(SoftwareLicense)
+            .where(SoftwareLicense.stripe_subscription_id == sub_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         ).scalar_one_or_none()
         if lic is None:
             return False
@@ -985,15 +1028,17 @@ def handle_software_stripe_event(
             )
             return True
         if event_type == "customer.subscription.deleted":
-            lic.status = "canceled"
+            if lic.status != "revoked":
+                lic.status = "canceled"
         else:
             st = str(obj.get("status") or "").lower()
-            if st in ("active", "trialing"):
-                lic.status = "active"
-            elif st in ("past_due", "unpaid", "incomplete"):
-                lic.status = "past_due"
-            elif st in ("canceled", "incomplete_expired"):
-                lic.status = "canceled"
+            if lic.status != "revoked":
+                if st in ("active", "trialing"):
+                    lic.status = "active"
+                elif st in ("past_due", "unpaid", "incomplete"):
+                    lic.status = "past_due"
+                elif st in ("canceled", "incomplete_expired"):
+                    lic.status = "canceled"
             period_end = _extract_sub_period_end(obj)
             if period_end is not None:
                 lic.current_period_end = period_end
@@ -1041,35 +1086,53 @@ def handle_software_stripe_event(
         lic: Optional[SoftwareLicense] = None
         if pi:
             lic = db.execute(
-                select(SoftwareLicense).where(SoftwareLicense.stripe_payment_intent_id == pi)
+                select(SoftwareLicense)
+                .where(SoftwareLicense.stripe_payment_intent_id == pi)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             ).scalar_one_or_none()
         if lic is None and sub_id:
             lic = db.execute(
-                select(SoftwareLicense).where(SoftwareLicense.stripe_subscription_id == sub_id)
+                select(SoftwareLicense)
+                .where(SoftwareLicense.stripe_subscription_id == sub_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             ).scalar_one_or_none()
         if lic is None and customer_id:
-            from .models import Order  # noqa: PLC0415
+            from .models import Order, Registration  # noqa: PLC0415
 
-            is_academy_order = bool(
+            is_non_software_payment = bool(
                 pi
-                and db.execute(select(Order.id).where(Order.payment_ref == pi)).first()
-                is not None
+                and (
+                    db.execute(select(Order.id).where(Order.payment_ref == pi)).first()
+                    is not None
+                    or db.execute(
+                        select(Registration.id).where(Registration.payment_ref == pi)
+                    ).first()
+                    is not None
+                )
             )
-            if not is_academy_order:
-                lic = db.execute(
+            if not is_non_software_payment:
+                active_candidates = db.execute(
                     select(SoftwareLicense)
                     .where(
                         SoftwareLicense.stripe_customer_id == customer_id,
                         SoftwareLicense.status != "revoked",
                     )
                     .order_by(SoftwareLicense.created_at.desc(), SoftwareLicense.id.desc())
-                ).scalars().first()
-                if lic is None:
-                    lic = db.execute(
-                        select(SoftwareLicense)
-                        .where(SoftwareLicense.stripe_customer_id == customer_id)
-                        .order_by(SoftwareLicense.created_at.desc(), SoftwareLicense.id.desc())
-                    ).scalars().first()
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                ).scalars().all()
+                if len(active_candidates) == 1:
+                    lic = active_candidates[0]
+                elif len(active_candidates) > 1:
+                    log.warning(
+                        "Ambiguous %s for Stripe customer %s (%d active software licenses; skipping automatic revocation)",
+                        event_type,
+                        customer_id,
+                        len(active_candidates),
+                    )
+                    return False
         if lic is None:
             return False
         if lic.status != "revoked":

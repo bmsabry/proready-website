@@ -82,8 +82,11 @@ PAGE = b"<!DOCTYPE html><html><body><h1>thin</h1><script>window.DLN_DATA={};</sc
 
 @pytest.fixture(scope="module")
 def client():
-    with TestClient(app, base_url="https://testserver") as c:
-        yield c
+    try:
+        with TestClient(app, base_url="https://testserver") as c:
+            yield c
+    finally:
+        host.shutdown()
 
 
 def _sign_in(email: str) -> TestClient:

@@ -68,6 +68,17 @@ class SimSession:
     ws: Any = None                # the socket, so a withdrawal can close it
 
 
+def _close_ctx(ctx: Any) -> None:
+    if ctx is None:
+        return
+    close = getattr(ctx, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # pragma: no cover
+            log.exception("Failed closing MiniRacer isolate")
+
+
 class SimHost:
     """Owns the isolate(s) and the session table. One per process."""
 
@@ -76,6 +87,7 @@ class SimHost:
         self.sha: str = ""
         self.loaded_at: float = 0.0
         self.sessions: dict[str, SimSession] = {}
+        self._retired_ctxs: list[Any] = []
         self._load_lock = asyncio.Lock()
         self._checked_at: float = 0.0
 
@@ -99,6 +111,9 @@ class SimHost:
         ctx.eval("if (typeof DLN === 'undefined' || !DLN.Engine) throw new Error('engine bundle defines no DLN.Engine');")
         return ctx
 
+    def _sessions_using(self, ctx: Any) -> int:
+        return sum(1 for s in self.sessions.values() if s.ctx is ctx)
+
     async def ensure_engine(self, db: Session, *, force: bool = False) -> None:
         """Load the engine bundle into a fresh isolate if it changed.
 
@@ -115,8 +130,14 @@ class SimHost:
             self._checked_at = now
             if self.ctx is not None and sha == self.sha and not force:
                 return
+            old_ctx = self.ctx
             ctx = await asyncio.to_thread(self._build_isolate, data)
             self.ctx, self.sha, self.loaded_at = ctx, sha, time.time()
+            if old_ctx is not None and old_ctx is not ctx:
+                if self._sessions_using(old_ctx) == 0:
+                    await asyncio.to_thread(_close_ctx, old_ctx)
+                elif not any(c is old_ctx for c in self._retired_ctxs):
+                    self._retired_ctxs.append(old_ctx)
             log.info("Simulator engine loaded (%d bytes, sha %s)", len(data), sha[:12])
 
     # ---------------------------------------------------------- sessions --
@@ -150,6 +171,27 @@ class SimHost:
             await self._eval(s.ctx, f"__drop({_js(s.id)})")
         except Exception:  # pragma: no cover
             log.exception("drop failed for session %s", s.id)
+        if any(c is s.ctx for c in self._retired_ctxs) and self._sessions_using(s.ctx) == 0:
+            self._retired_ctxs = [c for c in self._retired_ctxs if c is not s.ctx]
+            await asyncio.to_thread(_close_ctx, s.ctx)
+
+    def shutdown(self) -> None:
+        """Close all active and retired V8 isolates on process/test teardown."""
+        for s in list(self.sessions.values()):
+            if s.run_task is not None:
+                s.run_task.cancel()
+        self.sessions.clear()
+        to_close: list[Any] = []
+        for ctx in [self.ctx, *self._retired_ctxs]:
+            if ctx is not None and not any(ctx is c for c in to_close):
+                to_close.append(ctx)
+        self.ctx = None
+        self._retired_ctxs.clear()
+        self.sha = ""
+        self.loaded_at = 0.0
+        self._checked_at = 0.0
+        for ctx in to_close:
+            _close_ctx(ctx)
 
     async def set(self, s: SimSession, path: list, value: Any) -> dict:
         out = await self._eval(s.ctx, f"__set({_js(s.id)}, {_js(json.dumps(path))}, {_js(json.dumps(value))})")

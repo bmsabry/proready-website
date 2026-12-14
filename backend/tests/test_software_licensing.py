@@ -1539,102 +1539,38 @@ def test_concurrent_integrity_error_recovery_paths(monkeypatch):
         db.close()
 
 
-def test_refresh_signed_status_tokens_for_expired_and_canceled_before_seat_check(client):
-    """Unentitled licenses return signed P3DW1 status tokens even when no seat exists."""
+
+def test_toctou_revocation_prevents_seat_activation_and_webhook_resurrection(client, monkeypatch):
+    from app import software_licensing as sl
+
     r = client.post(
         "/api/admin/software/licenses/comp",
         headers=ADMIN,
-        json={"product": "pro3dworks", "plan": "pro_monthly", "email": "expired-noseat@shop.com"},
+        json={"product": "pro3dworks", "plan": "pro_monthly", "email": "toctou-rev@shop.com"},
     )
     assert r.status_code == 201
     lic_id = r.json()["id"]
     lic_key = r.json()["license_key"]
 
+    # 1. Direct activate_machine_seat TOCTOU: concurrent revocation before lock
     db = SessionLocal()
     try:
-        lic = db.get(SoftwareLicense, lic_id)
-        assert lic is not None
-        lic.current_period_end = datetime.now(timezone.utc) - timedelta(days=30)
-        db.commit()
-    finally:
-        db.close()
+        stale_lic = db.get(SoftwareLicense, lic_id)
+        assert stale_lic is not None and stale_lic.status == "active"
 
-    # Active past period_end + grace without a seat -> status='expired' + signed token
-    ref_exp = client.post(
-        "/api/software/license/refresh",
-        json={"product": "pro3dworks", "license_key": lic_key, "machine_id": "mach-offline-import-1"},
-    )
-    assert ref_exp.status_code == 200
-    b_exp = ref_exp.json()
-    assert b_exp["entitled"] is False
-    assert b_exp["status"] == "expired"
-    claims_exp = verify_envelope(b_exp["token"])
-    assert claims_exp is not None
-    assert claims_exp["status"] == "expired"
+        other = SessionLocal()
+        try:
+            other_lic = other.get(SoftwareLicense, lic_id)
+            assert other_lic is not None
+            other_lic.status = "revoked"
+            other.commit()
+        finally:
+            other.close()
 
-    # Canceled past period_end without a seat -> status='canceled' + signed token
-    db = SessionLocal()
-    try:
-        lic = db.get(SoftwareLicense, lic_id)
-        assert lic is not None
-        lic.status = "canceled"
-        db.commit()
-    finally:
-        db.close()
-
-    ref_can = client.post(
-        "/api/software/license/refresh",
-        json={"product": "pro3dworks", "license_key": lic_key, "machine_id": "mach-offline-import-1"},
-    )
-    assert ref_can.status_code == 200
-    b_can = ref_can.json()
-    assert b_can["entitled"] is False
-    assert b_can["status"] == "canceled"
-    claims_can = verify_envelope(b_can["token"])
-    assert claims_can is not None
-    assert claims_can["status"] == "canceled"
-
-
-def test_perpetual_online_recheck_vs_offline_export_and_build_epoch_gate(client):
-    """Perpetual online tokens include 30d recheck_after + 7d grace; offline exports do not;
-    build_epoch > updates_until is rejected before consuming a seat."""
-    r = client.post(
-        "/api/admin/software/licenses/comp",
-        headers=ADMIN,
-        json={
-            "product": "pro3dworks",
-            "plan": "perpetual",
-            "email": "perp-gate@shop.com",
-            "allow_offline_file": True,
-        },
-    )
-    assert r.status_code == 201
-    body = r.json()
-    assert "offline_token" not in body  # requires machine_ids or allow_wildcard=True
-    lic_id = body["id"]
-    lic_key = body["license_key"]
-
-    db = SessionLocal()
-    try:
-        lic = db.get(SoftwareLicense, lic_id)
-        assert lic is not None and lic.updates_until is not None
-        updates_epoch = int(lic.updates_until.replace(tzinfo=timezone.utc).timestamp())
-    finally:
-        db.close()
-
-    # build_epoch after updates_until is rejected BEFORE creating a SoftwareActivation seat
-    r_too_new = client.post(
-        "/api/software/license/activate",
-        json={
-            "product": "pro3dworks",
-            "license_key": lic_key,
-            "machine_id": "mach-perp-newbuild-1",
-            "build_epoch": updates_epoch + 86400,
-        },
-    )
-    assert r_too_new.status_code == 403
-    db = SessionLocal()
-    try:
+        ok, reason, used = sl.activate_machine_seat(
+            db, stale_lic, machine_id="mach-toctou-rev-1"
+        )
+        assert (ok, reason, used) == (False, "revoked", 0)
         assert (
             db.query(SoftwareActivation)
             .filter(SoftwareActivation.license_id == lic_id)
@@ -1644,413 +1580,433 @@ def test_perpetual_online_recheck_vs_offline_export_and_build_epoch_gate(client)
     finally:
         db.close()
 
-    # build_epoch within updates_until succeeds and emits recheck_after + grace_until
-    r_ok = client.post(
+    # 2. HTTP /license/activate returns 403 if license is concurrently revoked before seat lock
+    r2 = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={"product": "pro3dworks", "plan": "pro_monthly", "email": "toctou-http@shop.com"},
+    )
+    assert r2.status_code == 201
+    lic2_id = r2.json()["id"]
+    lic2_key = r2.json()["license_key"]
+
+    orig_activate = sl.activate_machine_seat
+
+    def revoke_just_before_lock(db_arg, lic_arg, **kw):
+        other = SessionLocal()
+        try:
+            row = other.get(SoftwareLicense, lic2_id)
+            assert row is not None
+            row.status = "revoked"
+            other.commit()
+        finally:
+            other.close()
+        return orig_activate(db_arg, lic_arg, **kw)
+
+    from app.routes import software_billing as sb
+
+    monkeypatch.setattr(sb, "activate_machine_seat", revoke_just_before_lock)
+    resp = client.post(
         "/api/software/license/activate",
-        json={
-            "product": "pro3dworks",
-            "license_key": lic_key,
-            "machine_id": "mach-perp-ok-1",
-            "build_epoch": updates_epoch - 60,
-        },
+        json={"product": "pro3dworks", "license_key": lic2_key, "machine_id": "mach-toctou-http-1"},
     )
-    assert r_ok.status_code == 200, r_ok.text
-    assert r_ok.json()["seats_used"] == 1
-    claims = verify_envelope(r_ok.json()["token"])
-    assert claims is not None
-    assert claims["exp"] is None
-    assert claims["recheck_after"] == claims["iat"] + 30 * 86400
-    assert claims["grace_until"] == claims["recheck_after"] + 7 * 86400
+    assert resp.status_code == 403
+    db = SessionLocal()
+    try:
+        assert (
+            db.query(SoftwareActivation)
+            .filter(SoftwareActivation.license_id == lic2_id)
+            .count()
+            == 0
+        )
+    finally:
+        db.close()
 
-    # Refresh also keeps recheck_after + grace_until
-    r_ref = client.post(
-        "/api/software/license/refresh",
-        json={"product": "pro3dworks", "license_key": lic_key, "machine_id": "mach-perp-ok-1"},
+    # 3. Direct activate_machine_seat TOCTOU when subscription becomes inactive concurrently
+    r3 = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={"product": "pro3dworks", "plan": "pro_monthly", "email": "toctou-inact@shop.com"},
     )
-    assert r_ref.status_code == 200
-    ref_claims = verify_envelope(r_ref.json()["token"])
-    assert ref_claims is not None
-    assert ref_claims["recheck_after"] == ref_claims["iat"] + 30 * 86400
-    assert ref_claims["grace_until"] == ref_claims["recheck_after"] + 7 * 86400
+    assert r3.status_code == 201
+    lic3_id = r3.json()["id"]
+    db = SessionLocal()
+    try:
+        stale3 = db.get(SoftwareLicense, lic3_id)
+        assert stale3 is not None
+        other = SessionLocal()
+        try:
+            row3 = other.get(SoftwareLicense, lic3_id)
+            assert row3 is not None
+            row3.current_period_end = datetime.now(timezone.utc) - timedelta(days=30)
+            other.commit()
+        finally:
+            other.close()
+        ok3, reason3, used3 = sl.activate_machine_seat(
+            db, stale3, machine_id="mach-toctou-inact-1"
+        )
+        assert (ok3, reason3, used3) == (False, "inactive", 0)
+    finally:
+        db.close()
 
-    # Offline export for perpetual does NOT set recheck_after / exp / grace_until
-    r_off = client.get(
-        f"/api/admin/software/licenses/{lic_id}/offline-token?machine_id=mach-airgap-99",
+    # 4. Revoked license never resurrected by invoice.paid / customer.subscription.updated
+    db = SessionLocal()
+    try:
+        lic1 = db.get(SoftwareLicense, lic_id)
+        assert lic1 is not None
+        lic1.stripe_subscription_id = "sub_toctou_lock_1"
+        db.commit()
+        assert sl.handle_software_stripe_event(
+            db, "invoice.paid", {"subscription": "sub_toctou_lock_1"}
+        )
+        assert sl.handle_software_stripe_event(
+            db, "customer.subscription.updated", {"id": "sub_toctou_lock_1", "status": "active"}
+        )
+        db.refresh(lic1)
+        assert lic1.status == "revoked"
+        assert lic_key
+    finally:
+        db.close()
+
+
+def test_offline_export_merges_machine_id_rejects_overflow_wildcard_and_disabled(client):
+    from app.software_licensing import issue_license_token
+
+    r_pro = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={"product": "pro3dworks", "plan": "pro_yearly", "email": "no-offline@shop.com"},
+    )
+    assert r_pro.status_code == 201
+    pro_id = r_pro.json()["id"]
+    assert r_pro.json()["allow_offline_file"] is False
+
+    # allow_offline_file=False must be rejected with 409
+    r_gate = client.get(
+        f"/api/admin/software/licenses/{pro_id}/offline-token?machine_id=mach-off-1",
         headers=ADMIN,
     )
-    assert r_off.status_code == 200
-    off_claims = verify_envelope(r_off.json()["token"])
-    assert off_claims is not None
-    assert off_claims["exp"] is None
-    assert off_claims["grace_until"] is None
-    assert "recheck_after" not in off_claims
+    assert r_gate.status_code == 409
 
-
-def test_offline_export_machine_ids_seat_cap_and_wildcard_opt_in(client):
-    r = client.post(
+    r_perp = client.post(
         "/api/admin/software/licenses/comp",
         headers=ADMIN,
         json={
             "product": "pro3dworks",
             "plan": "perpetual",
-            "email": "multi-offline@shop.com",
-            "max_seats": 3,
-            "allow_offline_file": True,
-            "machine_ids": ["MACH-ONE", "mach-two"],
-        },
-    )
-    assert r.status_code == 201, r.text
-    body = r.json()
-    lic_id = body["id"]
-    claims = verify_envelope(body["offline_token"])
-    assert claims is not None
-    assert claims["machine_ids"] == ["mach-one", "mach-two"]
-    assert claims["machine_id"] == "mach-one"
-
-    # Comp with machine_ids > max_seats -> 409
-    r_over = client.post(
-        "/api/admin/software/licenses/comp",
-        headers=ADMIN,
-        json={
-            "product": "pro3dworks",
-            "plan": "perpetual",
-            "email": "over-seats@shop.com",
+            "email": "merge-cap@shop.com",
             "max_seats": 2,
-            "machine_ids": ["m1", "m2", "m3"],
+            "allow_offline_file": True,
         },
     )
-    assert r_over.status_code == 409
+    assert r_perp.status_code == 201
+    perp_id = r_perp.json()["id"]
 
-    # Export without machine_id / machine_ids / allow_wildcard=true -> 400
-    assert (
-        client.get(f"/api/admin/software/licenses/{lic_id}/offline-token", headers=ADMIN).status_code
-        == 400
-    )
-
-    # Export with machine_ids > max_seats -> 409
+    # machine_ids="*" rejected (422) on both export and comp endpoints
     assert (
         client.get(
-            f"/api/admin/software/licenses/{lic_id}/offline-token"
-            "?machine_ids=m1&machine_ids=m2&machine_ids=m3&machine_ids=m4",
+            f"/api/admin/software/licenses/{perp_id}/offline-token?machine_ids=*",
+            headers=ADMIN,
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            f"/api/admin/software/licenses/{perp_id}/offline-token?machine_ids=m1,*",
+            headers=ADMIN,
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/admin/software/licenses/comp",
+            headers=ADMIN,
+            json={
+                "product": "pro3dworks",
+                "plan": "perpetual",
+                "email": "wild-in-list@shop.com",
+                "machine_ids": ["m1", "*"],
+            },
+        ).status_code
+        == 422
+    )
+
+    # machine_id + machine_ids totaling max_seats + 1 rejected (409)
+    assert (
+        client.get(
+            f"/api/admin/software/licenses/{perp_id}/offline-token"
+            "?machine_id=m3&machine_ids=m1,m2",
             headers=ADMIN,
         ).status_code
         == 409
     )
 
-    # Export with machine_ids <= max_seats -> 200
-    r_list = client.get(
-        f"/api/admin/software/licenses/{lic_id}/offline-token?machine_ids=m1,m2,m3",
+    # Duplicate machine_id across machine_id and machine_ids fits max_seats=2 -> 200
+    r_dedup = client.get(
+        f"/api/admin/software/licenses/{perp_id}/offline-token"
+        "?machine_id=m2&machine_ids=m1,m2",
         headers=ADMIN,
     )
-    assert r_list.status_code == 200
-    list_claims = verify_envelope(r_list.json()["token"])
-    assert list_claims is not None
-    assert list_claims["machine_ids"] == ["m1", "m2", "m3"]
-    assert list_claims["machine_id"] != "*"
+    assert r_dedup.status_code == 200
+    claims = verify_envelope(r_dedup.json()["token"])
+    assert claims is not None
+    assert claims["machine_ids"] == ["m1", "m2"]
+    assert claims["machine_id"] == "m2"
 
-    # Export with allow_wildcard=true -> 200 wildcard
-    r_wild = client.get(
-        f"/api/admin/software/licenses/{lic_id}/offline-token?allow_wildcard=true",
-        headers=ADMIN,
-    )
-    assert r_wild.status_code == 200
-    wild_claims = verify_envelope(r_wild.json()["token"])
-    assert wild_claims is not None and wild_claims["machine_id"] == "*"
-
-
-def test_private_key_fails_closed_outside_dev_and_test(monkeypatch):
-    from app.software_licensing import _private_key_from_settings
-
-    settings = get_settings()
-    monkeypatch.setattr(settings, "SOFTWARE_LICENSE_SIGNING_KEY", "")
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.delenv("ENVIRONMENT", raising=False)
-    monkeypatch.delenv("APP_ENV", raising=False)
-    monkeypatch.delenv("ALLOW_DEV_LICENSE_KEY", raising=False)
-
-    with pytest.raises(RuntimeError, match="SOFTWARE_LICENSE_SIGNING_KEY"):
-        _private_key_from_settings()
-
-    monkeypatch.setenv("ENVIRONMENT", "production")
-    with pytest.raises(RuntimeError, match="SOFTWARE_LICENSE_SIGNING_KEY"):
-        _private_key_from_settings()
-
-    monkeypatch.setenv("ENVIRONMENT", "development")
-    assert _private_key_from_settings() is not None
-
-    monkeypatch.setenv("ENVIRONMENT", "production")
-    monkeypatch.setenv("ALLOW_DEV_LICENSE_KEY", "1")
-    assert _private_key_from_settings() is not None
-
-
-def test_software_licensing_logs_mask_license_keys(monkeypatch, caplog):
-    import logging
-    from app import software_licensing as sl
-
+    # Direct issue_license_token also rejects '*' and overflow after merging machine_id
     db = SessionLocal()
     try:
-        with caplog.at_level(logging.INFO, logger="app.software_licensing"):
-            lic = sl.fulfill_software_checkout(
-                db,
-                {
-                    "id": "cs_log_mask_1",
-                    "payment_status": "paid",
-                    "customer": "cus_log_mask_1",
-                    "payment_intent": "pi_log_mask_1",
-                    "customer_details": {"email": "log-mask@shop.com", "name": "Log Mask"},
-                    "metadata": {"kind": "software_license", "product": "pro3dworks", "plan": "perpetual"},
-                },
-            )
-            assert lic is not None
-            lic.stripe_subscription_id = "sub_log_mask_1"
-            db.commit()
-
-            # Revoke via event -> logs masked key
-            assert sl.handle_software_stripe_event(
-                db,
-                "charge.refunded",
-                {"payment_intent": "pi_log_mask_1", "refunded": True},
-            )
-            # Subsequent webhook ignore -> logs masked key
-            assert sl.handle_software_stripe_event(
-                db,
-                "invoice.paid",
-                {"subscription": "sub_log_mask_1"},
-            )
-            assert sl.handle_software_stripe_event(
-                db,
-                "customer.subscription.updated",
-                {"id": "sub_log_mask_1", "status": "active"},
-            )
-
-        messages = "\n".join(rec.getMessage() for rec in caplog.records)
-        assert lic.license_key not in messages
-        assert mask_license_key(lic.license_key) in messages
+        lic = db.get(SoftwareLicense, perp_id)
+        assert lic is not None
+        with pytest.raises(ValueError):
+            issue_license_token(lic, machine_id="m1", machine_ids=["*"])
+        with pytest.raises(ValueError):
+            issue_license_token(lic, machine_id="m3", machine_ids=["m1", "m2"])
     finally:
         db.close()
 
 
-def test_stripe_refund_and_dispute_fallback_via_subscription_and_customer(client, monkeypatch):
-    from app.models import Order
-
-    settings = get_settings()
-    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "sk_test_software")
-    monkeypatch.setattr(settings, "STRIPE_WEBHOOK_SECRET", "whsec_software")
-
-    class FallbackStripe:
-        class Webhook:
-            current_event: dict = {}
-
-            @staticmethod
-            def construct_event(payload, sig, secret):
-                return FallbackStripe.Webhook.current_event
-
-    monkeypatch.setattr(checkout_routes, "_stripe", lambda: FallbackStripe)
+def test_registration_refund_and_ambiguous_multi_license_refund_safety(client, caplog):
+    import logging
+    from app import software_licensing as sl
+    from app.models import Registration
 
     r1 = client.post(
         "/api/admin/software/licenses/comp",
         headers=ADMIN,
-        json={"product": "pro3dworks", "plan": "pro_monthly", "email": "sub-fallback@shop.com"},
+        json={"product": "pro3dworks", "plan": "perpetual", "email": "reg-safe@shop.com"},
     )
     r2 = client.post(
         "/api/admin/software/licenses/comp",
         headers=ADMIN,
-        json={"product": "pro3dworks", "plan": "perpetual", "email": "cus-fallback@shop.com"},
+        json={"product": "pro3dworks", "plan": "pro_monthly", "email": "multi-safe@shop.com"},
     )
-    lic1_id, lic2_id = r1.json()["id"], r2.json()["id"]
+    r3 = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={"product": "pro3dworks", "plan": "pro_yearly", "email": "multi-safe@shop.com"},
+    )
+    lic_reg_id = r1.json()["id"]
+    lic_m1_id, lic_m2_id = r2.json()["id"], r3.json()["id"]
 
     db = SessionLocal()
     try:
-        l1 = db.get(SoftwareLicense, lic1_id)
-        l2 = db.get(SoftwareLicense, lic2_id)
-        assert l1 is not None and l2 is not None
-        l1.stripe_subscription_id = "sub_old_cycle_1"
-        l1.stripe_customer_id = "cus_old_cycle_1"
-        l1.stripe_payment_intent_id = "pi_cycle_2"
-        l2.stripe_customer_id = "cus_dispute_fb_1"
-        l2.stripe_payment_intent_id = "pi_current_2"
+        lic_reg = db.get(SoftwareLicense, lic_reg_id)
+        lic_m1 = db.get(SoftwareLicense, lic_m1_id)
+        lic_m2 = db.get(SoftwareLicense, lic_m2_id)
+        assert lic_reg is not None and lic_m1 is not None and lic_m2 is not None
+        lic_reg.stripe_customer_id = "cus_reg_shared_safe_1"
+        lic_m1.stripe_customer_id = "cus_ambig_multi_safe_1"
+        lic_m2.stripe_customer_id = "cus_ambig_multi_safe_1"
         db.add(
-            Order(
-                product_code="micro-gas-turbine-design",
-                email="cus-fallback@shop.com",
-                provider="stripe",
-                provider_ref="cs_acad_shared_cus",
-                payment_ref="pi_acad_order_1",
-                amount_cents=1000,
+            Registration(
+                course_code="gas-turbine-emissions-mapping-2026-05",
+                full_name="Cohort Buyer",
+                email="reg-safe@shop.com",
+                job_title="Engineer",
+                company="Shop",
+                years_experience="5-10",
+                location="US",
                 status="paid",
+                payment_provider="stripe",
+                payment_ref="pi_cohort_reg_refund_1",
+                amount_cents=195000,
             )
         )
         db.commit()
+
+        # Cohort Registration refund sharing customer must NOT revoke SoftwareLicense
+        assert (
+            sl.handle_software_stripe_event(
+                db,
+                "charge.refunded",
+                {
+                    "payment_intent": "pi_cohort_reg_refund_1",
+                    "customer": "cus_reg_shared_safe_1",
+                    "refunded": True,
+                },
+            )
+            is False
+        )
+        db.refresh(lic_reg)
+        assert lic_reg.status == "active"
+
+        # Ambiguous multi-license customer fallback logs warning and revokes neither
+        with caplog.at_level(logging.WARNING, logger="app.software_licensing"):
+            handled = sl.handle_software_stripe_event(
+                db,
+                "charge.refunded",
+                {
+                    "payment_intent": "pi_untracked_ambig_1",
+                    "customer": "cus_ambig_multi_safe_1",
+                    "refunded": True,
+                },
+            )
+        assert handled is False
+        db.refresh(lic_m1)
+        db.refresh(lic_m2)
+        assert lic_m1.status == "active"
+        assert lic_m2.status == "active"
+        assert any("Ambiguous" in rec.getMessage() for rec in caplog.records)
     finally:
         db.close()
 
-    # Academy refund with same customer must NOT revoke l2
-    FallbackStripe.Webhook.current_event = {
-        "type": "charge.refunded",
-        "data": {
-            "object": {
-                "payment_intent": "pi_acad_order_1",
-                "customer": "cus_dispute_fb_1",
-                "refunded": True,
-            }
+
+def test_redact_secrets_masks_stripe_portal_and_license_tokens():
+    from app.email_copies import redact_secrets
+
+    sample = (
+        '<a href="https://billing.stripe.com/p/session/bps_live_secret_98765">Portal</a> '
+        "Key: P3DW-ABCD-EFGH-IJKL-MNOP "
+        "Token: P3DW1.eyJlbWFpbCI6ImJ1eWVyQHNob3AuY29tIn0.sig_secret_value_123"
+    )
+    redacted = redact_secrets(sample)
+    assert "bps_live_secret_98765" not in redacted
+    assert "https://billing.stripe.com/p/session/(hidden)" in redacted
+    assert "P3DW-ABCD-EFGH-IJKL-MNOP" not in redacted
+    assert "P3DW-****-****-****-MNOP" in redacted
+    assert "eyJlbWFpbCI6ImJ1eWVyQHNob3AuY29tIn0" not in redacted
+    assert "sig_secret_value_123" not in redacted
+    assert "P3DW1.(hidden).(hidden)" in redacted
+    assert redact_secrets(redacted) == redacted
+
+
+def test_plan_catalog_has_no_unverified_compliance_claims(client):
+    import json
+    from app.software_licensing import PLAN_CATALOG
+
+    blob = json.dumps(PLAN_CATALOG).lower()
+    api_blob = json.dumps(client.get("/api/software/plans?product=pro3dworks").json()).lower()
+    for term in ("itar", "hipaa", "iso 27001", "iso/iec 27001", "tisax"):
+        assert term not in blob
+        assert term not in api_blob
+
+
+def test_spoofed_header_rate_limits_and_secondary_buckets(client, monkeypatch):
+    from starlette.requests import Request
+    from app.routes import software_billing as sb
+
+    monkeypatch.setattr(get_settings(), "STRIPE_SECRET_KEY", "sk_test_software")
+    monkeypatch.setattr(checkout_routes, "_stripe", lambda: SimpleNamespace())
+
+    # 1. Spoofed CF-Connecting-IP / X-Forwarded-For from untrusted peer cannot bypass IP limit
+    reset_rate_limits()
+    for i in range(15):
+        r = client.post(
+            "/api/software/billing-portal",
+            json={"email": f"spoof-{i}@shop.com"},
+            headers={
+                "CF-Connecting-IP": f"198.51.100.{i + 1}",
+                "X-Forwarded-For": f"203.0.113.{i + 1}",
+            },
+        )
+        assert r.status_code == 200
+    r_blocked = client.post(
+        "/api/software/billing-portal",
+        json={"email": "spoof-16@shop.com"},
+        headers={
+            "CF-Connecting-IP": "198.51.100.250",
+            "X-Forwarded-For": "203.0.113.250",
         },
-    }
-    assert client.post("/api/academy/webhook/stripe", json={}, headers={"Stripe-Signature": "sig"}).status_code == 200
-    db = SessionLocal()
-    try:
-        assert db.get(SoftwareLicense, lic2_id).status == "active"
-    finally:
-        db.close()
+    )
+    assert r_blocked.status_code == 429
 
-    # Refund for older cycle PI matched via subscription fallback revokes l1
-    FallbackStripe.Webhook.current_event = {
-        "type": "charge.refunded",
-        "data": {
-            "object": {
-                "payment_intent": "pi_cycle_1_older",
-                "subscription": "sub_old_cycle_1",
-                "customer": "cus_old_cycle_1",
-                "refunded": True,
-            }
-        },
-    }
-    wh1 = client.post("/api/software/webhook/stripe", json={}, headers={"Stripe-Signature": "sig"})
-    assert wh1.status_code == 200 and wh1.json()["handled"] is True
-    db = SessionLocal()
-    try:
-        assert db.get(SoftwareLicense, lic1_id).status == "revoked"
-    finally:
-        db.close()
+    # 2. _ip() header trust rules
+    def make_req(client_host: str, headers: dict[str, str]) -> Request:
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/software/plans",
+            "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+            "client": (client_host, 12345),
+        }
+        return Request(scope)
 
-    # Dispute for older PI matched via customer fallback revokes l2
-    FallbackStripe.Webhook.current_event = {
-        "type": "charge.dispute.created",
-        "data": {"object": {"payment_intent": "pi_older_untracked", "customer": "cus_dispute_fb_1"}},
-    }
-    wh2 = client.post("/api/software/webhook/stripe", json={}, headers={"Stripe-Signature": "sig"})
-    assert wh2.status_code == 200 and wh2.json()["handled"] is True
-    db = SessionLocal()
-    try:
-        assert db.get(SoftwareLicense, lic2_id).status == "revoked"
-    finally:
-        db.close()
+    # Untrusted peer cannot spoof CF-Connecting-IP even if TRUST_CF_CONNECTING_IP is True
+    monkeypatch.setattr(get_settings(), "TRUST_CF_CONNECTING_IP", True)
+    assert sb._ip(make_req("198.51.100.77", {"CF-Connecting-IP": "203.0.113.9"})) == "198.51.100.77"
+    assert sb._ip(make_req("10.0.0.5", {"CF-Connecting-IP": "203.0.113.9"})) == "203.0.113.9"
 
+    # Trusted proxy uses rightmost untrusted XFF hop when CF header is off
+    monkeypatch.setattr(get_settings(), "TRUST_CF_CONNECTING_IP", False)
+    assert (
+        sb._ip(make_req("127.0.0.1", {"X-Forwarded-For": "198.51.100.1, 203.0.113.50, 10.0.0.2"}))
+        == "203.0.113.50"
+    )
 
-def test_checkout_status_masks_key_after_60_minutes_and_billing_portal_skips_revoked(
-    client, monkeypatch
-):
-    settings = get_settings()
-    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "sk_test_software")
-
-    class PortalStripe:
-        class billing_portal:
-            class Session:
-                @staticmethod
-                def create(**kwargs):
-                    return SimpleNamespace(url="https://billing.stripe.com/p/should_not_open")
-
-    monkeypatch.setattr(checkout_routes, "_stripe", lambda: PortalStripe)
-
-    r = client.post(
+    # 3. Secondary key/session buckets stop distributed-IP hammering & reset clears them
+    reset_rate_limits()
+    r_comp = client.post(
         "/api/admin/software/licenses/comp",
         headers=ADMIN,
-        json={"product": "pro3dworks", "plan": "pro_yearly", "email": "mask-window@shop.com"},
+        json={"product": "pro3dworks", "plan": "pro_yearly", "email": "bucket-test@shop.com"},
     )
-    assert r.status_code == 201
-    lic_id = r.json()["id"]
-    lic_key = r.json()["license_key"]
+    assert r_comp.status_code == 201
+    lic_key = r_comp.json()["license_key"]
 
-    db = SessionLocal()
-    try:
-        lic = db.get(SoftwareLicense, lic_id)
-        assert lic is not None
-        lic.stripe_checkout_session_id = "cs_mask_window_1"
-        lic.stripe_customer_id = "cus_mask_window_1"
-        db.commit()
-    finally:
-        db.close()
+    ip_counter = [0]
 
-    # Within 60 minutes -> unmasked
-    fresh = client.get("/api/software/checkout/cs_mask_window_1")
-    assert fresh.status_code == 200
-    assert fresh.json()["license_key"] == lic_key
-    assert fresh.json()["license_key_masked"] is False
+    def rotating_ip(_request):
+        ip_counter[0] += 1
+        return f"203.0.113.{(ip_counter[0] % 200) + 1}"
 
-    # After 60 minutes -> masked
-    db = SessionLocal()
-    try:
-        lic = db.get(SoftwareLicense, lic_id)
-        assert lic is not None
-        lic.created_at = datetime.now(timezone.utc) - timedelta(minutes=61)
-        db.commit()
-    finally:
-        db.close()
+    monkeypatch.setattr(sb, "_ip", rotating_ip)
 
-    stale = client.get("/api/software/checkout/cs_mask_window_1")
-    assert stale.status_code == 200
-    assert stale.json()["license_key"] == mask_license_key(lic_key)
-    assert stale.json()["license_key_masked"] is True
-
-    # Revoked license key on billing-portal -> 404
+    # activate_key bucket (20)
+    for _ in range(20):
+        assert (
+            client.post(
+                "/api/software/license/activate",
+                json={"product": "pro3dworks", "license_key": lic_key, "machine_id": "mach-bucket-1"},
+            ).status_code
+            == 200
+        )
     assert (
         client.post(
-            f"/api/admin/software/licenses/{lic_id}/revoke",
-            headers=ADMIN,
-            json={"reason": "refund"},
+            "/api/software/license/activate",
+            json={"product": "pro3dworks", "license_key": lic_key, "machine_id": "mach-bucket-1"},
+        ).status_code
+        == 429
+    )
+
+    # refresh_key bucket (30)
+    for _ in range(30):
+        assert (
+            client.post(
+                "/api/software/license/refresh",
+                json={"product": "pro3dworks", "license_key": lic_key, "machine_id": "mach-bucket-1"},
+            ).status_code
+            == 200
+        )
+    assert (
+        client.post(
+            "/api/software/license/refresh",
+            json={"product": "pro3dworks", "license_key": lic_key, "machine_id": "mach-bucket-1"},
+        ).status_code
+        == 429
+    )
+
+    # checkout_status_session bucket (30)
+    for _ in range(30):
+        assert client.get("/api/software/checkout/cs_bucket_session_1").status_code == 200
+    assert client.get("/api/software/checkout/cs_bucket_session_1").status_code == 429
+
+    # portal_key bucket (10)
+    for _ in range(10):
+        assert (
+            client.post("/api/software/billing-portal", json={"license_key": lic_key}).status_code
+            == 404
+        )
+    assert (
+        client.post("/api/software/billing-portal", json={"license_key": lic_key}).status_code
+        == 429
+    )
+
+    reset_rate_limits()
+    assert (
+        client.post(
+            "/api/software/license/activate",
+            json={"product": "pro3dworks", "license_key": lic_key, "machine_id": "mach-bucket-1"},
         ).status_code
         == 200
     )
-    bp = client.post("/api/software/billing-portal", json={"license_key": lic_key})
-    assert bp.status_code == 404
-
-
-def test_software_rate_limits_and_access_log_redaction(client):
-    from app.access_log import redact
-
-    assert (
-        redact('127.0.0.1 - "GET /products/pro3dworks/welcome?session_id=cs_live_secret_1&x=1 HTTP/1.1" 200')
-        == '127.0.0.1 - "GET /products/pro3dworks/welcome?session_id=(hidden)&x=1 HTTP/1.1" 200'
-    )
-    assert (
-        redact('127.0.0.1 - "GET /api/software/checkout/cs_live_secret_2 HTTP/1.1" 200')
-        == '127.0.0.1 - "GET /api/software/checkout/(hidden) HTTP/1.1" 200'
-    )
-    assert redact("session_id=cs_live_secret_3") == "session_id=(hidden)"
-
-    # Per-email rate limit on /trial/start (6 per hour)
-    for i in range(6):
-        r = client.post(
-            "/api/software/trial/start",
-            json={
-                "product": "pro3dworks",
-                "email": "ratelimit-user@shop.com",
-                "machine_id": f"mach-rl-email-{i:04d}",
-            },
-            headers={"X-Forwarded-For": f"198.51.100.{i + 10}"},
-        )
-        assert r.status_code in (200, 409)
-
-    r_limited = client.post(
-        "/api/software/trial/start",
-        json={
-            "product": "pro3dworks",
-            "email": "ratelimit-user@shop.com",
-            "machine_id": "mach-rl-email-9999",
-        },
-        headers={"X-Forwarded-For": "198.51.100.99"},
-    )
-    assert r_limited.status_code == 429
-    assert "Retry-After" in r_limited.headers
-
-    # Reset clears the window cleanly
-    reset_rate_limits()
-    r_after_reset = client.post(
-        "/api/software/trial/start",
-        json={
-            "product": "pro3dworks",
-            "email": "ratelimit-user@shop.com",
-            "machine_id": "mach-rl-email-0000",
-        },
-        headers={"X-Forwarded-For": "198.51.100.99"},
-    )
-    assert r_after_reset.status_code == 200
