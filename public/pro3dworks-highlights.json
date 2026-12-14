@@ -1,7 +1,7 @@
 {
-  "version": "3.2.9",
+  "version": "3.2.10",
   "name": "Clearer Waterjet DXF previews, Excel BOM export and CAD checks",
-  "summary": "Pro3DWorks v3.2.9 updates the standalone viewer with clearer Waterjet DXF previews, formatted Excel BOM exports, and consistent local CAD geometry checks.",
+  "summary": "Pro3DWorks v3.2.10 updates the standalone viewer with clearer Waterjet DXF previews, formatted Excel BOM exports, and consistent local CAD geometry checks.",
   "highlights": [
     {
       "title": "Waterjet DXF & PDF screening preview",
@@ -22,9 +22,9 @@
   ],
   "notes": [
     "Pro tools run in the Windows desktop app with an active trial or licence; the downloaded HTML file runs the Free Basic tools.",
-    "Windows desktop app: online-activated keys (including online perpetual keys) refresh at launch, every 6 hours, on focus return, and past expiry; imported .p3dwlic offline licences stay offline and never contact the server.",
+    "Windows desktop app: online-activated keys (including online perpetual keys) refresh at launch, every 6 hours, on focus return, and past expiry; offline .p3dwlic file import accepts offline-eligible Shop and Perpetual licences while trials and online keys stay on online verification.",
     "Windows desktop app: release builds restrict P3DW_LICENSE_API_BASE overrides to https://proreadyengineer.com subdomains, enforce Windows registry camelCase/snake_case policy consistency, and respect Windows proxy settings and certificate stores.",
-    "Windows Native Kit: Start-Pro3DWorks-Native.cmd requires strictly numeric helper version directories and checks all Node.js installs on PATH and standard folders for Node 20 or newer; Install-Open-CAD-Providers.ps1 honours managed offline policy.",
+    "Windows Native Kit: Start-Pro3DWorks-Native.cmd requires strictly numeric helper version directories, ranks stable releases ahead of prerelease folders, and checks all Node.js installs on PATH and standard folders for Node 20 or newer; Install-Open-CAD-Providers.ps1 honours managed offline policy.",
     "AI endpoints: requests do not follow redirects, plain http to another computer needs per-host confirmation, and image requests retry automatically only on 429, 503 or 529 replies.",
     "All CAD geometry, RFQ intake, CNC DFM, DXF screening, Release Review, PDF-to-DXF/DWG conversion and renders run on your computer; no model is uploaded.",
     "Managed offline mode ('no_external_network') provides technical egress controls and is not a claim of organizational ISO/IEC 27001 certification or TISAX assessment.",

@@ -19,6 +19,7 @@ type CheckoutLookup = {
   paid?: boolean;
   status?: string;
   license_key?: string | null;
+  license_key_masked?: boolean;
   plan?: string;
   plan_label?: string;
   email?: string;
@@ -48,7 +49,9 @@ export default function Pro3DWorksWelcome() {
   const [copied, setCopied] = useState(false);
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalError, setPortalError] = useState('');
+  const [portalNotice, setPortalNotice] = useState('');
   const copyTimerRef = useRef<number | null>(null);
+  const isKeyMasked = Boolean(data?.license_key_masked);
 
   useEffect(() => {
     return () => {
@@ -138,7 +141,7 @@ export default function Pro3DWorksWelcome() {
   }, [sessionId, pollNonce]);
 
   async function copyKey() {
-    if (!data?.license_key) return;
+    if (!data?.license_key || data.license_key_masked) return;
     try {
       await navigator.clipboard.writeText(data.license_key);
       if (copyTimerRef.current !== null) {
@@ -155,20 +158,34 @@ export default function Pro3DWorksWelcome() {
   }
 
   async function openPortal() {
-    if (!data?.license_key || !API_BASE) return;
+    if (!API_BASE) return;
+    const masked = Boolean(data?.license_key_masked);
+    if (masked && !data?.email) return;
+    if (!masked && !data?.license_key) return;
     setPortalError('');
+    setPortalNotice('');
     setPortalBusy(true);
     try {
+      const payload = masked ? { email: data?.email } : { license_key: data?.license_key };
       const res = await fetch(`${API_BASE}/api/software/billing-portal`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ license_key: data.license_key }),
+        body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(
           apiErrorMessage(json, `Could not open Customer Billing Portal (${res.status}).`),
         );
+      }
+      if (json.sent) {
+        setPortalNotice(
+          String(
+            json.message ||
+              'We sent your secure Customer Billing Portal link to your purchase email inbox.',
+          ),
+        );
+        return;
       }
       if (!json.url) {
         throw new Error('Billing portal URL was missing from the server response.');
@@ -228,18 +245,34 @@ export default function Pro3DWorksWelcome() {
                   Your Pro3DWorks License Key
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <code className="text-xl sm:text-2xl font-mono font-bold text-cyan-300 tracking-wide select-all">
+                  <code
+                    className={`text-xl sm:text-2xl font-mono font-bold text-cyan-300 tracking-wide ${isKeyMasked ? '' : 'select-all'}`}
+                  >
                     {data.license_key}
                   </code>
-                  <button
-                    type="button"
-                    onClick={() => void copyKey()}
-                    className="btn-primary text-sm py-2 px-4"
-                  >
-                    {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                    {copied ? 'Copied!' : 'Copy Key'}
-                  </button>
+                  {!isKeyMasked && (
+                    <button
+                      type="button"
+                      onClick={() => void copyKey()}
+                      className="btn-primary text-sm py-2 px-4"
+                    >
+                      {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                      {copied ? 'Copied!' : 'Copy Key'}
+                    </button>
+                  )}
                 </div>
+                {isKeyMasked && (
+                  <p className="mt-3 text-xs text-amber-300/90">
+                    For your security, the full license key is hidden from this checkout page 60 minutes after purchase. Check your receipt email
+                    {data.email ? (
+                      <>
+                        {' '}
+                        (<strong className="text-white">{data.email}</strong>)
+                      </>
+                    ) : null}{' '}
+                    for your full key.
+                  </p>
+                )}
               </div>
 
               {/* Activation Steps */}
@@ -247,8 +280,12 @@ export default function Pro3DWorksWelcome() {
                 <h2 className="font-bold text-white">Activate in 30 seconds:</h2>
                 <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
                   <li>Download &amp; install Pro3DWorks v{highlightsData.version} on Windows x64 if not already installed.</li>
-                  <li>Open Pro3DWorks and click the License pill (top right) or <strong>Help → License, Trial &amp; Billing</strong>.</li>
-                  <li>Paste your <code className="text-cyan-300">{data.license_key}</code> key and click <strong>Activate</strong>.</li>
+                  <li>Open Pro3DWorks and click the License pill (top right) or <strong>Help → License, 15-Day Trial &amp; Billing…</strong>.</li>
+                  {isKeyMasked ? (
+                    <li>Paste the full license key from your receipt email and click <strong>Activate Key</strong>.</li>
+                  ) : (
+                    <li>Paste your <code className="text-cyan-300">{data.license_key}</code> key and click <strong>Activate Key</strong>.</li>
+                  )}
                 </ol>
               </div>
 
@@ -256,19 +293,37 @@ export default function Pro3DWorksWelcome() {
                 <a href="/download/pro3dworks-installer" className="btn-primary text-sm">
                   <Download className="w-4 h-4" /> Download Windows Installer (.exe)
                 </a>
-                <button
-                  type="button"
-                  disabled={portalBusy}
-                  onClick={() => void openPortal()}
-                  className="btn-secondary text-sm disabled:opacity-60"
-                >
-                  <ExternalLink className="w-4 h-4 text-cyan-400" />
-                  {portalBusy ? 'Opening Portal…' : 'Manage Billing & Invoices'}
-                </button>
+                {isKeyMasked && !data.email ? (
+                  <Link to="/products/pro3dworks#manage-license" className="btn-secondary text-sm">
+                    <ExternalLink className="w-4 h-4 text-cyan-400" />
+                    Manage Billing &amp; Invoices
+                  </Link>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={portalBusy}
+                    onClick={() => void openPortal()}
+                    className="btn-secondary text-sm disabled:opacity-60"
+                  >
+                    <ExternalLink className="w-4 h-4 text-cyan-400" />
+                    {portalBusy
+                      ? isKeyMasked
+                        ? 'Sending Link…'
+                        : 'Opening Portal…'
+                      : isKeyMasked
+                        ? 'Email Billing Portal Link'
+                        : 'Manage Billing & Invoices'}
+                  </button>
+                )}
                 <Link to="/products/pro3dworks" className="btn-ghost text-sm px-3">
                   Product Overview →
                 </Link>
               </div>
+              {portalNotice && (
+                <p className="mt-4 text-sm text-emerald-300" role="status">
+                  {portalNotice}
+                </p>
+              )}
               {portalError && (
                 <p className="mt-4 text-sm text-red-300" role="alert">
                   {portalError}

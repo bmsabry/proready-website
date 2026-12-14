@@ -18,9 +18,10 @@ so removing one would orphan its history. Hide it instead (status='hidden').
 from __future__ import annotations
 
 from typing import List, Literal, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -37,6 +38,24 @@ admin_router = APIRouter(
 )
 
 
+def _validate_asset_path(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    clean = value.strip()
+    if not clean:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in clean) or "\\" in clean:
+        raise ValueError("asset_path contains invalid characters.")
+    if clean.startswith("//") or not clean.startswith("/"):
+        raise ValueError("asset_path must be a same-origin path starting with '/'.")
+    parsed = urlparse(clean)
+    if parsed.scheme or parsed.netloc:
+        raise ValueError("asset_path must not specify a URL scheme or host.")
+    if ".." in parsed.path.split("/"):
+        raise ValueError("asset_path must not contain '..' path segments.")
+    return clean
+
+
 class SoftwareCreateIn(BaseModel):
     slug: str = Field(min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9-]*$")
     name: str = Field(min_length=1, max_length=200)
@@ -44,6 +63,11 @@ class SoftwareCreateIn(BaseModel):
     asset_path: str = Field(default="", max_length=300)
     latest_version: str = Field(default="", max_length=24)
     status: Literal["live", "hidden"] = "live"
+
+    @field_validator("asset_path")
+    @classmethod
+    def _check_asset_path(cls, v: str) -> str:
+        return _validate_asset_path(v) or ""
 
 
 class SoftwarePatchIn(BaseModel):
@@ -57,6 +81,11 @@ class SoftwarePatchIn(BaseModel):
     asset_path: Optional[str] = Field(default=None, max_length=300)
     latest_version: Optional[str] = Field(default=None, max_length=24)
     status: Optional[Literal["live", "hidden"]] = None
+
+    @field_validator("asset_path")
+    @classmethod
+    def _check_asset_path(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_asset_path(v)
 
 
 def _count_by_product(db: Session, model) -> dict[str, int]:

@@ -38,7 +38,12 @@ RESEND_KEEPS = timedelta(days=30)
 HIDDEN = "(hidden)"
 
 # ?token=… in a sign-in link — in HTML the & arrives as &amp;.
-_SECRET_PARAM = re.compile(r"(\?|&amp;|&)(token|signature|sig)=([^&\"'\s<>]+)", re.I)
+_SECRET_PARAM = re.compile(r"(\?|&amp;|&)(token|manage_token|signature|sig)=([^&\"'\s<>]+)", re.I)
+# ?t=… in a consulting booking manage link (/consult/booking/<ref>?t=<token>).
+_CONSULT_TOKEN_RE = re.compile(
+    r"(/consult/booking/[A-Za-z0-9-]+(?:\?|[^\"'\s<>]*(?:&amp;|&))t=)([^&\"'\s<>]+)",
+    re.I,
+)
 _STRIPE_PORTAL_URL = re.compile(r"(https://billing\.stripe\.com/p/session/)[^\s\"'<>]+")
 _LICENSE_KEY = re.compile(r"P3DW-[A-Z0-9-]{8,}")
 _LICENSE_ENVELOPE = re.compile(r"P3DW1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
@@ -55,6 +60,7 @@ def redact_secrets(body: str) -> str:
     """Blank token-like URL parameters, Stripe portal session URLs, and license keys."""
     if not body:
         return ""
+    body = _CONSULT_TOKEN_RE.sub(lambda m: f"{m.group(1)}{HIDDEN}", body)
     body = _SECRET_PARAM.sub(lambda m: f"{m.group(1)}{m.group(2)}={HIDDEN}", body)
     body = _STRIPE_PORTAL_URL.sub(lambda m: f"{m.group(1)}{HIDDEN}", body)
     body = _LICENSE_ENVELOPE.sub(f"P3DW1.{HIDDEN}.{HIDDEN}", body)

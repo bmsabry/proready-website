@@ -30,7 +30,7 @@ const STATIC_ASSET_PATHS = {
   pro3dworks: '/downloads/Pro3DWorks-Setup-x64.exe',
   'pro3dworks-installer': '/downloads/Pro3DWorks-Setup-x64.exe',
   'pro3dworks-native-kit':
-    'https://github.com/bmsabry/Pro3DWorks/releases/download/v3.2.9/Pro3DWorks-v3.2.9-Windows-Native-Kit.zip',
+    'https://github.com/bmsabry/Pro3DWorks/releases/download/v3.2.10/Pro3DWorks-v3.2.10-Windows-Native-Kit.zip',
 };
 
 async function lookupAssetPath(slug, waitUntil) {
@@ -54,6 +54,26 @@ async function lookupAssetPath(slug, waitUntil) {
   return product && product.asset_path ? String(product.asset_path) : null;
 }
 
+function isSafeSameOriginPath(assetPath) {
+  if (typeof assetPath !== 'string' || !assetPath) return false;
+  if (/[\x00-\x1f\x7f\\]/.test(assetPath)) return false;
+  if (!assetPath.startsWith('/') || assetPath.startsWith('//')) return false;
+  const pathOnly = assetPath.split(/[?#]/)[0];
+  if (pathOnly.split('/').includes('..')) return false;
+  return true;
+}
+
+function sanitizeFilename(rawName, fallbackSlug) {
+  const base = String(rawName || '').split(/[?#]/)[0].split('/').pop() || '';
+  const cleaned = base
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .replace(/^\.+/, '')
+    .slice(0, 128);
+  if (cleaned && /[A-Za-z0-9]/.test(cleaned)) return cleaned;
+  const safeSlug = String(fallbackSlug || 'download').replace(/[^a-z0-9_-]/gi, '_') || 'download';
+  return `${safeSlug}.bin`;
+}
+
 export async function onRequestGet(context) {
   const { request, env, params, waitUntil } = context;
   const cf = request.cf || {};
@@ -65,13 +85,38 @@ export async function onRequestGet(context) {
   if (!slug || parts.length > 1) return new Response('Not found', { status: 404 });
 
   let assetPath = null;
+  let fromStatic = false;
   try {
     assetPath = await lookupAssetPath(slug, waitUntil);
   } catch (e) {
     assetPath = null; // registry unreachable — fall through to the static map
   }
-  if (!assetPath) assetPath = STATIC_ASSET_PATHS[slug] || null;
+  if (!assetPath && STATIC_ASSET_PATHS[slug]) {
+    assetPath = STATIC_ASSET_PATHS[slug];
+    fromStatic = true;
+  }
   if (!assetPath) return new Response('Not found', { status: 404 });
+
+  const requestUrl = new URL(request.url);
+  let assetUrl;
+  try {
+    assetUrl = new URL(assetPath, requestUrl);
+  } catch (e) {
+    return new Response('Invalid asset path', { status: 400 });
+  }
+
+  const isCompiledStaticExternal =
+    fromStatic &&
+    assetPath === STATIC_ASSET_PATHS[slug] &&
+    assetUrl.protocol === 'https:' &&
+    assetUrl.origin === 'https://github.com' &&
+    assetUrl.pathname.startsWith('/bmsabry/Pro3DWorks/');
+
+  if (!isCompiledStaticExternal) {
+    if (!isSafeSameOriginPath(assetPath) || assetUrl.origin !== requestUrl.origin) {
+      return new Response('Invalid asset path', { status: 400 });
+    }
+  }
 
   waitUntil(
     fetch(`${API_BASE}/api/track/download`, {
@@ -90,9 +135,7 @@ export async function onRequestGet(context) {
     }).catch(() => {})
   );
 
-  const requestUrl = new URL(request.url);
-  const assetUrl = new URL(assetPath, requestUrl);
-  if (assetUrl.origin !== requestUrl.origin) {
+  if (isCompiledStaticExternal) {
     return new Response(null, {
       status: 302,
       headers: {
@@ -102,7 +145,7 @@ export async function onRequestGet(context) {
     });
   }
 
-  const filename = (assetPath.split('/').pop() || `${slug}.bin`).replace(/"/g, '');
+  const filename = sanitizeFilename(assetUrl.pathname, slug);
   try {
     const asset = await env.ASSETS.fetch(new Request(assetUrl, { method: 'GET' }));
     if (!asset.ok) throw new Error('asset ' + asset.status);
@@ -117,7 +160,7 @@ export async function onRequestGet(context) {
     headers.set('Cache-Control', 'no-store');
     return new Response(asset.body, { status: 200, headers });
   } catch (e) {
-    // Fail-open: uncounted is better than broken.
+    // Fail-open: uncounted is better than broken (same-origin verified above).
     return Response.redirect(assetUrl.toString(), 302);
   }
 }

@@ -18,6 +18,8 @@ import json
 import logging
 import os
 import secrets
+import threading
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Optional
@@ -40,9 +42,11 @@ from .emailer import (
     software_payment_failed_html,
     software_trial_welcome_html,
 )
-from .models import SoftwareActivation, SoftwareLicense, SoftwareTrial
+from .models import SoftwareActivation, SoftwareLicense, SoftwarePayment, SoftwareTrial
 
 log = logging.getLogger(__name__)
+
+_NON_FOR_UPDATE_SEAT_LOCK = threading.RLock()
 
 ENVELOPE_PREFIX = "P3DW1"
 KEY_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -569,6 +573,43 @@ def _is_license_entitled(
     return False
 
 
+def _uses_row_locking(db: Session) -> bool:
+    try:
+        bind = db.get_bind()
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+    except Exception:
+        dialect_name = ""
+    return dialect_name in ("postgresql", "mysql", "mariadb", "oracle")
+
+
+def _reconcile_excess_seats(
+    db: Session,
+    lic: SoftwareLicense,
+    now: Optional[datetime] = None,
+) -> int:
+    """Deactivate oldest-seen active seats above lic.max_seats; returns count released."""
+    now = now or datetime.now(timezone.utc)
+    cap = max(1, int(lic.max_seats or 1))
+    active_rows = db.execute(
+        select(SoftwareActivation)
+        .where(
+            SoftwareActivation.license_id == lic.id,
+            SoftwareActivation.deactivated_at.is_(None),
+        )
+        .order_by(
+            SoftwareActivation.last_seen_at.desc(),
+            SoftwareActivation.first_activated_at.desc(),
+            SoftwareActivation.id.desc(),
+        )
+    ).scalars().all()
+    if len(active_rows) <= cap:
+        return 0
+    excess = active_rows[cap:]
+    for row in excess:
+        row.deactivated_at = now
+    return len(excess)
+
+
 def activate_machine_seat(
     db: Session,
     lic: SoftwareLicense,
@@ -580,78 +621,87 @@ def activate_machine_seat(
     """Attach `machine_id` to `lic` if within `max_seats`. Returns (ok, reason, used_seats)."""
     clean_machine = machine_id.strip().lower()
     now = datetime.now(timezone.utc)
+    lic_id = lic.id
+    use_row_lock = _uses_row_locking(db)
+    lock_ctx = nullcontext() if use_row_lock else _NON_FOR_UPDATE_SEAT_LOCK
 
-    locked = db.execute(
-        select(SoftwareLicense)
-        .where(SoftwareLicense.id == lic.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    ).scalar_one_or_none()
-    if locked is None:
-        return False, "inactive", 0
-    lic = locked
-    if lic.status == "revoked":
-        return False, "revoked", 0
-    if not _is_license_entitled(lic, now=now):
-        return False, "inactive", 0
+    with lock_ctx:
+        if not use_row_lock and db.in_transaction() and not (db.new or db.dirty or db.deleted):
+            # Drop any stale DEFERRED read snapshot acquired before taking the lock
+            # so SQLite sees concurrent commits and avoids SQLITE_BUSY on upgrade.
+            db.rollback()
 
-    active_rows = db.execute(
-        select(SoftwareActivation).where(
-            SoftwareActivation.license_id == lic.id,
-            SoftwareActivation.deactivated_at.is_(None),
-        )
-    ).scalars().all()
+        locked = db.execute(
+            select(SoftwareLicense)
+            .where(SoftwareLicense.id == lic_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        if locked is None:
+            return False, "inactive", 0
+        lic = locked
+        if lic.status == "revoked":
+            return False, "revoked", 0
+        if not _is_license_entitled(lic, now=now):
+            return False, "inactive", 0
 
-    existing = next((r for r in active_rows if r.machine_id == clean_machine), None)
-    if existing is not None:
-        return _reuse_activation_seat(
-            db,
-            existing,
-            now=now,
-            machine_name=machine_name,
-            app_version=app_version,
-            used_seats=len(active_rows),
-        )
-
-    if len(active_rows) >= int(lic.max_seats or 1):
-        return False, "seat_limit", len(active_rows)
-
-    db.add(
-        SoftwareActivation(
-            license_id=lic.id,
-            machine_id=clean_machine,
-            machine_name=machine_name.strip()[:200],
-            app_version=app_version.strip()[:32],
-            first_activated_at=now,
-            last_seen_at=now,
-        )
-    )
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        active_after = db.execute(
+        active_rows = db.execute(
             select(SoftwareActivation).where(
                 SoftwareActivation.license_id == lic.id,
                 SoftwareActivation.deactivated_at.is_(None),
             )
         ).scalars().all()
-        existing_after = next(
-            (r for r in active_after if r.machine_id == clean_machine), None
-        )
-        if existing_after is not None:
+
+        existing = next((r for r in active_rows if r.machine_id == clean_machine), None)
+        if existing is not None:
             return _reuse_activation_seat(
                 db,
-                existing_after,
+                existing,
                 now=now,
                 machine_name=machine_name,
                 app_version=app_version,
-                used_seats=len(active_after),
+                used_seats=len(active_rows),
             )
-        if len(active_after) >= int(lic.max_seats or 1):
-            return False, "seat_limit", len(active_after)
-        raise
-    return True, "activated", len(active_rows) + 1
+
+        if len(active_rows) >= int(lic.max_seats or 1):
+            return False, "seat_limit", len(active_rows)
+
+        db.add(
+            SoftwareActivation(
+                license_id=lic.id,
+                machine_id=clean_machine,
+                machine_name=machine_name.strip()[:200],
+                app_version=app_version.strip()[:32],
+                first_activated_at=now,
+                last_seen_at=now,
+            )
+        )
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            active_after = db.execute(
+                select(SoftwareActivation).where(
+                    SoftwareActivation.license_id == lic.id,
+                    SoftwareActivation.deactivated_at.is_(None),
+                )
+            ).scalars().all()
+            existing_after = next(
+                (r for r in active_after if r.machine_id == clean_machine), None
+            )
+            if existing_after is not None:
+                return _reuse_activation_seat(
+                    db,
+                    existing_after,
+                    now=now,
+                    machine_name=machine_name,
+                    app_version=app_version,
+                    used_seats=len(active_after),
+                )
+            if len(active_after) >= int(lic.max_seats or 1):
+                return False, "seat_limit", len(active_after)
+            raise
+        return True, "activated", len(active_rows) + 1
 
 
 def plan_from_stripe_price_id(price_id: str) -> Optional[str]:
@@ -744,17 +794,25 @@ def fulfill_software_checkout(db: Session, session_obj: dict[str, Any]) -> Optio
     sub_id = str(session_obj.get("subscription") or "").strip() or None
     period_end: Optional[datetime] = None
     updates_until: Optional[datetime] = None
-    payment_intent_id = str(session_obj.get("payment_intent") or "").strip()
+    payment_intent_id = _pi_id_from_value(session_obj.get("payment_intent"))
+    initial_invoice_id = _pi_id_from_value(session_obj.get("invoice"))
+    initial_charge_id = ""
 
     if plan == "perpetual":
         updates_until = now + timedelta(days=365)
     else:
         sub_obj = _fetch_stripe_subscription(sub_id) if sub_id else None
         period_end = _extract_sub_period_end(sub_obj) or _plan_period_fallback(plan, now)
-        if not payment_intent_id and sub_obj:
+        if sub_obj:
             latest_inv = sub_obj.get("latest_invoice")
             if isinstance(latest_inv, dict):
-                payment_intent_id = _extract_invoice_payment_intent(latest_inv)
+                if not payment_intent_id:
+                    payment_intent_id = _extract_invoice_payment_intent(latest_inv)
+                if not initial_invoice_id:
+                    initial_invoice_id = str(latest_inv.get("id") or "").strip()
+                initial_charge_id = _extract_invoice_charge_id(latest_inv)
+            elif latest_inv and not initial_invoice_id:
+                initial_invoice_id = str(latest_inv).strip()
 
     lic_key = generate_license_key()
     while db.execute(
@@ -805,6 +863,17 @@ def fulfill_software_checkout(db: Session, session_obj: dict[str, Any]) -> Optio
                 log.info("Concurrent fulfillment for subscription %s — ignoring", sub_id)
                 return existing_sub
         raise
+
+    _record_software_payment(
+        db,
+        lic,
+        payment_intent_id=payment_intent_id,
+        charge_id=initial_charge_id,
+        invoice_id=initial_invoice_id,
+        subscription_id=sub_id or "",
+        customer_id=lic.stripe_customer_id,
+    )
+    db.commit()
 
     pre_machine = str(meta.get("machine_id") or "").strip().lower()
     if pre_machine and len(pre_machine) >= 8:
@@ -916,6 +985,191 @@ def _extract_invoice_payment_intent(obj: dict[str, Any]) -> str:
     return ""
 
 
+def _extract_invoice_charge_id(obj: dict[str, Any]) -> str:
+    """Extract Charge ID from top-level field or basil+ invoice.payments."""
+    if not isinstance(obj, dict):
+        return ""
+    ch = _pi_id_from_value(obj.get("charge"))
+    if ch:
+        return ch
+    payments = (obj.get("payments") or {}).get("data") or []
+    if payments and isinstance(payments[0], dict):
+        pay_ch = _pi_id_from_value(payments[0].get("charge"))
+        if pay_ch:
+            return pay_ch
+        nested_ch = _pi_id_from_value(
+            (payments[0].get("payment") or {}).get("charge")
+        )
+        if nested_ch:
+            return nested_ch
+    return ""
+
+
+def _record_software_payment(
+    db: Session,
+    lic: SoftwareLicense,
+    *,
+    payment_intent_id: str = "",
+    charge_id: str = "",
+    invoice_id: str = "",
+    subscription_id: str = "",
+    customer_id: str = "",
+) -> None:
+    pi = payment_intent_id.strip()
+    ch = charge_id.strip()
+    inv = invoice_id.strip()
+    sub = (subscription_id or lic.stripe_subscription_id or "").strip()
+    cus = (customer_id or lic.stripe_customer_id or "").strip()
+    if not (pi or ch or inv):
+        return
+    filters = []
+    if pi:
+        filters.append(SoftwarePayment.stripe_payment_intent_id == pi)
+    if ch:
+        filters.append(SoftwarePayment.stripe_charge_id == ch)
+    if inv:
+        filters.append(SoftwarePayment.stripe_invoice_id == inv)
+    existing = db.execute(
+        select(SoftwarePayment).where(
+            SoftwarePayment.license_id == lic.id,
+            or_(*filters),
+        )
+    ).scalars().first()
+    if existing is not None:
+        if pi and not existing.stripe_payment_intent_id:
+            existing.stripe_payment_intent_id = pi
+        if ch and not existing.stripe_charge_id:
+            existing.stripe_charge_id = ch
+        if inv and not existing.stripe_invoice_id:
+            existing.stripe_invoice_id = inv
+        if sub and not existing.stripe_subscription_id:
+            existing.stripe_subscription_id = sub
+        if cus and not existing.stripe_customer_id:
+            existing.stripe_customer_id = cus
+        return
+    db.add(
+        SoftwarePayment(
+            license_id=lic.id,
+            stripe_payment_intent_id=pi,
+            stripe_charge_id=ch,
+            stripe_invoice_id=inv,
+            stripe_subscription_id=sub,
+            stripe_customer_id=cus,
+        )
+    )
+
+
+def _fetch_stripe_charge(charge_id: str) -> Optional[dict[str, Any]]:
+    settings = get_settings()
+    if not charge_id or not settings.STRIPE_SECRET_KEY:
+        return None
+    try:
+        from .routes.checkout import _stripe  # noqa: PLC0415
+
+        stripe = _stripe()
+        charge_cls = getattr(stripe, "Charge", None)
+        if charge_cls is None or not hasattr(charge_cls, "retrieve"):
+            return None
+        return dict(charge_cls.retrieve(charge_id, expand=["invoice"]))
+    except Exception as exc:
+        log.info("Could not retrieve charge %s: %s", charge_id, exc)
+        return None
+
+
+def _fetch_stripe_invoice(invoice_id: str) -> Optional[dict[str, Any]]:
+    settings = get_settings()
+    if not invoice_id or not settings.STRIPE_SECRET_KEY:
+        return None
+    try:
+        from .routes.checkout import _stripe  # noqa: PLC0415
+
+        stripe = _stripe()
+        inv_cls = getattr(stripe, "Invoice", None)
+        if inv_cls is None or not hasattr(inv_cls, "retrieve"):
+            return None
+        return dict(inv_cls.retrieve(invoice_id, expand=["payments"]))
+    except Exception as exc:
+        log.info("Could not retrieve invoice %s: %s", invoice_id, exc)
+        return None
+
+
+def _find_license_by_payment_history(
+    db: Session,
+    *,
+    pi: str,
+    charge_id: str,
+    invoice_id: str,
+    sub_id: str,
+) -> Optional[SoftwareLicense]:
+    for col, val in (
+        (SoftwarePayment.stripe_payment_intent_id, pi),
+        (SoftwarePayment.stripe_charge_id, charge_id),
+        (SoftwarePayment.stripe_invoice_id, invoice_id),
+    ):
+        if val:
+            pay_row = db.execute(
+                select(SoftwarePayment)
+                .where(col == val)
+                .order_by(SoftwarePayment.id.desc())
+            ).scalars().first()
+            if pay_row is not None:
+                lic = db.execute(
+                    select(SoftwareLicense)
+                    .where(SoftwareLicense.id == pay_row.license_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                ).scalar_one_or_none()
+                if lic is not None:
+                    return lic
+    if pi:
+        lic = db.execute(
+            select(SoftwareLicense)
+            .where(SoftwareLicense.stripe_payment_intent_id == pi)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        if lic is not None:
+            return lic
+    if sub_id:
+        lic = db.execute(
+            select(SoftwareLicense)
+            .where(SoftwareLicense.stripe_subscription_id == sub_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        if lic is not None:
+            return lic
+    return None
+
+
+def _is_non_software_pi(db: Session, pi: str) -> bool:
+    if not pi:
+        return False
+    from .models import Order, Registration  # noqa: PLC0415
+
+    return (
+        db.execute(select(Order.id).where(Order.payment_ref == pi)).first() is not None
+        or db.execute(select(Registration.id).where(Registration.payment_ref == pi)).first()
+        is not None
+    )
+
+
+def _clamp_canceled_period_end(
+    lic: SoftwareLicense,
+    obj: dict[str, Any],
+    now: Optional[datetime] = None,
+) -> None:
+    now = now or datetime.now(timezone.utc)
+    ended_raw = obj.get("ended_at")
+    ended_dt: Optional[datetime] = None
+    if isinstance(ended_raw, (int, float)) and ended_raw > 0:
+        ended_dt = datetime.fromtimestamp(float(ended_raw), tz=timezone.utc)
+    clamp_to = min(ended_dt, now) if ended_dt is not None else now
+    existing_end = _ensure_utc(lic.current_period_end)
+    if existing_end is None or existing_end > clamp_to:
+        lic.current_period_end = clamp_to
+
+
 def handle_software_stripe_event(
     db: Session, event_type: str, obj: dict[str, Any]
 ) -> bool:
@@ -983,6 +1237,15 @@ def handle_software_stripe_event(
             pi = _extract_invoice_payment_intent(obj)
             if pi:
                 lic.stripe_payment_intent_id = pi
+            _record_software_payment(
+                db,
+                lic,
+                payment_intent_id=pi,
+                charge_id=_extract_invoice_charge_id(obj),
+                invoice_id=str(obj.get("id") or "").strip(),
+                subscription_id=sub_id,
+                customer_id=lic.stripe_customer_id,
+            )
             db.commit()
         else:
             if lic.status != "revoked":
@@ -1030,6 +1293,7 @@ def handle_software_stripe_event(
         if event_type == "customer.subscription.deleted":
             if lic.status != "revoked":
                 lic.status = "canceled"
+                _clamp_canceled_period_end(lic, obj)
         else:
             st = str(obj.get("status") or "").lower()
             if lic.status != "revoked":
@@ -1042,6 +1306,8 @@ def handle_software_stripe_event(
             period_end = _extract_sub_period_end(obj)
             if period_end is not None:
                 lic.current_period_end = period_end
+            if lic.status == "canceled":
+                _clamp_canceled_period_end(lic, obj)
             items = ((obj.get("items") or {}).get("data") or [])
             if items and isinstance(items[0], dict):
                 price_id = str(((items[0].get("price") or {}).get("id")) or "").strip()
@@ -1050,6 +1316,7 @@ def handle_software_stripe_event(
                     lic.plan = mapped_plan
                     lic.max_seats = int(PLAN_CATALOG[mapped_plan]["max_seats"])
                     lic.allow_offline_file = bool(PLAN_CATALOG[mapped_plan]["allow_offline_file"])
+            _reconcile_excess_seats(db, lic)
         db.commit()
         return True
 
@@ -1059,16 +1326,24 @@ def handle_software_stripe_event(
             if partial:
                 return False
 
-        charge_obj = obj.get("charge") if isinstance(obj.get("charge"), dict) else {}
-        inv_obj = (
-            obj.get("invoice")
-            if isinstance(obj.get("invoice"), dict)
-            else charge_obj.get("invoice")
-            if isinstance(charge_obj.get("invoice"), dict)
+        charge_val = obj.get("charge")
+        charge_obj = (
+            charge_val
+            if isinstance(charge_val, dict)
+            else obj
+            if event_type == "charge.refunded"
             else {}
         )
-        pi = _pi_id_from_value(obj.get("payment_intent")) or _pi_id_from_value(
-            charge_obj.get("payment_intent")
+        charge_id = _pi_id_from_value(charge_val) or (
+            str(obj.get("id") or "").strip() if event_type == "charge.refunded" else ""
+        )
+        inv_val = obj.get("invoice") if obj.get("invoice") is not None else charge_obj.get("invoice")
+        inv_obj = inv_val if isinstance(inv_val, dict) else {}
+        invoice_id = _pi_id_from_value(inv_val)
+        pi = (
+            _pi_id_from_value(obj.get("payment_intent"))
+            or _pi_id_from_value(charge_obj.get("payment_intent"))
+            or _extract_invoice_payment_intent(inv_obj)
         )
         sub_id = (
             str(obj.get("subscription") or "").strip()
@@ -1079,60 +1354,60 @@ def handle_software_stripe_event(
         customer_id = (
             str(obj.get("customer") or "").strip()
             or str(charge_obj.get("customer") or "").strip()
+            or str(inv_obj.get("customer") or "").strip()
         )
-        if not pi and not sub_id and not customer_id:
+        if not pi and not charge_id and not invoice_id and not sub_id and not customer_id:
             return False
 
-        lic: Optional[SoftwareLicense] = None
-        if pi:
-            lic = db.execute(
-                select(SoftwareLicense)
-                .where(SoftwareLicense.stripe_payment_intent_id == pi)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            ).scalar_one_or_none()
-        if lic is None and sub_id:
-            lic = db.execute(
-                select(SoftwareLicense)
-                .where(SoftwareLicense.stripe_subscription_id == sub_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            ).scalar_one_or_none()
-        if lic is None and customer_id:
-            from .models import Order, Registration  # noqa: PLC0415
-
-            is_non_software_payment = bool(
-                pi
-                and (
-                    db.execute(select(Order.id).where(Order.payment_ref == pi)).first()
-                    is not None
-                    or db.execute(
-                        select(Registration.id).where(Registration.payment_ref == pi)
-                    ).first()
-                    is not None
-                )
+        lic = _find_license_by_payment_history(
+            db, pi=pi, charge_id=charge_id, invoice_id=invoice_id, sub_id=sub_id
+        )
+        non_software = _is_non_software_pi(db, pi)
+        if lic is None and not non_software:
+            if charge_id and (not pi or not invoice_id or not sub_id):
+                fetched_charge = _fetch_stripe_charge(charge_id)
+                if fetched_charge:
+                    pi = pi or _pi_id_from_value(fetched_charge.get("payment_intent"))
+                    customer_id = customer_id or str(fetched_charge.get("customer") or "").strip()
+                    fc_inv = fetched_charge.get("invoice")
+                    if isinstance(fc_inv, dict):
+                        invoice_id = invoice_id or str(fc_inv.get("id") or "").strip()
+                        sub_id = sub_id or _extract_invoice_subscription_id(fc_inv)
+                        pi = pi or _extract_invoice_payment_intent(fc_inv)
+                    elif fc_inv:
+                        invoice_id = invoice_id or str(fc_inv).strip()
+            if invoice_id and not sub_id:
+                fetched_inv = _fetch_stripe_invoice(invoice_id)
+                if fetched_inv:
+                    sub_id = sub_id or _extract_invoice_subscription_id(fetched_inv)
+                    pi = pi or _extract_invoice_payment_intent(fetched_inv)
+                    customer_id = customer_id or str(fetched_inv.get("customer") or "").strip()
+            lic = _find_license_by_payment_history(
+                db, pi=pi, charge_id=charge_id, invoice_id=invoice_id, sub_id=sub_id
             )
-            if not is_non_software_payment:
-                active_candidates = db.execute(
-                    select(SoftwareLicense)
-                    .where(
-                        SoftwareLicense.stripe_customer_id == customer_id,
-                        SoftwareLicense.status != "revoked",
-                    )
-                    .order_by(SoftwareLicense.created_at.desc(), SoftwareLicense.id.desc())
-                    .with_for_update()
-                    .execution_options(populate_existing=True)
-                ).scalars().all()
-                if len(active_candidates) == 1:
-                    lic = active_candidates[0]
-                elif len(active_candidates) > 1:
-                    log.warning(
-                        "Ambiguous %s for Stripe customer %s (%d active software licenses; skipping automatic revocation)",
-                        event_type,
-                        customer_id,
-                        len(active_candidates),
-                    )
-                    return False
+            non_software = _is_non_software_pi(db, pi)
+
+        if lic is None and customer_id and not non_software:
+            active_candidates = db.execute(
+                select(SoftwareLicense)
+                .where(
+                    SoftwareLicense.stripe_customer_id == customer_id,
+                    SoftwareLicense.status != "revoked",
+                )
+                .order_by(SoftwareLicense.created_at.desc(), SoftwareLicense.id.desc())
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalars().all()
+            if len(active_candidates) == 1:
+                lic = active_candidates[0]
+            elif len(active_candidates) > 1:
+                log.warning(
+                    "Ambiguous %s for Stripe customer %s (%d active software licenses; skipping automatic revocation)",
+                    event_type,
+                    customer_id,
+                    len(active_candidates),
+                )
+                return False
         if lic is None:
             return False
         if lic.status != "revoked":

@@ -1924,8 +1924,25 @@ def test_spoofed_header_rate_limits_and_secondary_buckets(client, monkeypatch):
 
     # Untrusted peer cannot spoof CF-Connecting-IP even if TRUST_CF_CONNECTING_IP is True
     monkeypatch.setattr(get_settings(), "TRUST_CF_CONNECTING_IP", True)
+    monkeypatch.setattr(get_settings(), "TRUSTED_PROXY_CIDRS", "173.245.48.0/20")
     assert sb._ip(make_req("198.51.100.77", {"CF-Connecting-IP": "203.0.113.9"})) == "198.51.100.77"
-    assert sb._ip(make_req("10.0.0.5", {"CF-Connecting-IP": "203.0.113.9"})) == "203.0.113.9"
+    # Internal proxy without a matching public edge hop in XFF must NOT trust CF-Connecting-IP
+    assert sb._ip(make_req("10.0.0.5", {"CF-Connecting-IP": "203.0.113.9"})) == "10.0.0.5"
+    # Internal proxy WITH a public edge hop in TRUSTED_PROXY_CIDRS honors CF-Connecting-IP
+    assert (
+        sb._ip(
+            make_req(
+                "10.0.0.5",
+                {
+                    "CF-Connecting-IP": "203.0.113.9",
+                    "X-Forwarded-For": "203.0.113.9, 173.245.48.10",
+                },
+            )
+        )
+        == "203.0.113.9"
+    )
+    # Direct public peer in TRUSTED_PROXY_CIDRS with empty XFF honors CF-Connecting-IP
+    assert sb._ip(make_req("173.245.48.10", {"CF-Connecting-IP": "203.0.113.9"})) == "203.0.113.9"
 
     # Trusted proxy uses rightmost untrusted XFF hop when CF header is off
     monkeypatch.setattr(get_settings(), "TRUST_CF_CONNECTING_IP", False)

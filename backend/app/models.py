@@ -2031,3 +2031,20 @@ class SoftwareActivation(Base):
     deactivated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
     )
+
+
+class SoftwarePayment(Base):
+    """Historical Stripe payment/invoice/charge references per SoftwareLicense."""
+
+    __tablename__ = "software_payments"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    license_id: Mapped[int] = mapped_column(Integer, index=True)
+    stripe_payment_intent_id: Mapped[str] = mapped_column(String(128), default="", index=True)
+    stripe_charge_id: Mapped[str] = mapped_column(String(128), default="", index=True)
+    stripe_invoice_id: Mapped[str] = mapped_column(String(128), default="", index=True)
+    stripe_subscription_id: Mapped[str] = mapped_column(String(128), default="", index=True)
+    stripe_customer_id: Mapped[str] = mapped_column(String(128), default="", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

@@ -2749,7 +2749,8 @@ def software_license_delivered_html(
     body = _p(greeting)
     body += _p(
         f"Your license for <strong>{e(product_name)} ({e(plan_label)})</strong> is active. "
-        "Open Pro3DWorks on your PC, click <strong>Activate License Key</strong>, and paste the key below:"
+        "Open Pro3DWorks on your PC, open <strong>Help &rarr; License, 15-Day Trial &amp; Billing&hellip;</strong> "
+        "(or click the License pill in the top right), paste the key below, and click <strong>Activate Key</strong>:"
     )
     body += (
         '<div style="margin:0 0 20px;padding:16px 20px;background:#f1f5f9;border:1px solid #cbd5e1;'

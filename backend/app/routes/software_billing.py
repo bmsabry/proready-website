@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -27,6 +28,7 @@ from ..software_licensing import (
     CURRENT_MAJOR_VERSION,
     PLAN_CATALOG,
     _is_license_entitled,
+    _reconcile_excess_seats,
     activate_machine_seat,
     generate_license_key,
     handle_software_stripe_event,
@@ -95,6 +97,7 @@ SOFTWARE_RATE_LIMITS: dict[str, _Window] = {
     "refresh_ip": _Window(60, 300),
     "refresh_key": _Window(30, 300),
     "deactivate_ip": _Window(30, 300),
+    "deactivate_key": _Window(20, 300),
     "checkout_ip": _Window(20, 300),
     "checkout_email": _Window(10, 3600),
     "checkout_status_ip": _Window(60, 300),
@@ -130,15 +133,23 @@ _DEFAULT_TRUSTED_PROXY_NETS = (
 )
 
 
-def _is_trusted_proxy(ip_str: str, settings: object) -> bool:
+def _is_internal_proxy(ip_str: str) -> bool:
     if not ip_str:
         return False
     try:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
-    if any(addr in net for net in _DEFAULT_TRUSTED_PROXY_NETS):
-        return True
+    return any(addr in net for net in _DEFAULT_TRUSTED_PROXY_NETS)
+
+
+def _matches_trusted_proxy_cidrs(ip_str: str, settings: object) -> bool:
+    if not ip_str or _is_internal_proxy(ip_str):
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
     raw_cidrs = str(getattr(settings, "TRUSTED_PROXY_CIDRS", "") or "")
     for entry in raw_cidrs.split(","):
         cidr = entry.strip()
@@ -152,6 +163,10 @@ def _is_trusted_proxy(ip_str: str, settings: object) -> bool:
     return False
 
 
+def _is_trusted_proxy(ip_str: str, settings: object) -> bool:
+    return _is_internal_proxy(ip_str) or _matches_trusted_proxy_cidrs(ip_str, settings)
+
+
 def _ip(request: Request) -> str:
     settings = get_settings()
     peer_raw = (request.client.host if request.client else "") or ""
@@ -159,12 +174,22 @@ def _ip(request: Request) -> str:
     if not _is_trusted_proxy(peer_ip, settings):
         return peer_ip or peer_raw.strip() or "unknown"
 
-    if getattr(settings, "TRUST_CF_CONNECTING_IP", False):
-        cf_ip = _address(request.headers.get("cf-connecting-ip") or "")
-        if cf_ip:
-            return cf_ip
-
     xff = request.headers.get("x-forwarded-for") or ""
+    if getattr(settings, "TRUST_CF_CONNECTING_IP", False):
+        edge_hop = ""
+        if xff:
+            for raw_hop in reversed(xff.split(",")):
+                hop = _address(raw_hop)
+                if hop and not _is_internal_proxy(hop):
+                    edge_hop = hop
+                    break
+        if not edge_hop:
+            edge_hop = peer_ip
+        if _matches_trusted_proxy_cidrs(edge_hop, settings):
+            cf_ip = _address(request.headers.get("cf-connecting-ip") or "")
+            if cf_ip:
+                return cf_ip
+
     if xff:
         for raw_hop in reversed(xff.split(",")):
             hop = _address(raw_hop)
@@ -455,8 +480,9 @@ def activate_license(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
                 f"All {lic.max_seats} workstation seats for this license are currently "
-                "active. Deactivate an unused PC from Pro3DWorks -> License Manager "
-                "before activating another computer."
+                "active. Deactivate an unused PC from Pro3DWorks -> Help -> License, "
+                "15-Day Trial & Billing... -> Deactivate This PC before activating "
+                "another computer."
             ),
         )
 
@@ -528,6 +554,16 @@ def refresh_license(
             "license": _license_summary(lic, len(active_rows)),
         }
 
+    if len(active_rows) > max(1, int(lic.max_seats or 1)):
+        if _reconcile_excess_seats(db, lic):
+            db.commit()
+            active_rows = db.execute(
+                select(SoftwareActivation).where(
+                    SoftwareActivation.license_id == lic.id,
+                    SoftwareActivation.deactivated_at.is_(None),
+                )
+            ).scalars().all()
+
     seat = next((r for r in active_rows if r.machine_id == clean_machine), None)
     if seat is None:
         return {
@@ -571,6 +607,7 @@ def deactivate_license(
     _limit_ip(request, "deactivate_ip")
     product = _validate_product(body.product)
     key = body.license_key.strip().upper()
+    _limit_key("deactivate_key", key)
     clean_machine = body.machine_id.strip().lower()
 
     lic = db.execute(
@@ -841,7 +878,9 @@ async def software_stripe_webhook(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid signature."
         ) from exc
 
-    handled = handle_software_stripe_event(db, event["type"], dict(event["data"]["object"]))
+    handled = await run_in_threadpool(
+        handle_software_stripe_event, db, event["type"], dict(event["data"]["object"])
+    )
     return {"received": True, "handled": handled}
 
 
