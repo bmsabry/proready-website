@@ -1515,6 +1515,8 @@ def test_concurrent_integrity_error_recovery_paths(monkeypatch):
             .filter(SoftwareLicense.license_key == "P3DW-RACE-1111-2222-3333")
             .one()
         )
+        from sqlalchemy.exc import IntegrityError
+
         orig_commit = db.commit
         raced_seat = False
 
@@ -1522,12 +1524,16 @@ def test_concurrent_integrity_error_recovery_paths(monkeypatch):
             nonlocal raced_seat
             if not raced_seat:
                 raced_seat = True
+                # Release this session's BEGIN IMMEDIATE lock before simulating a
+                # concurrent worker committing the same (license_id, machine_id) seat.
+                db.rollback()
                 other = SessionLocal()
                 try:
                     other.add(SoftwareActivation(license_id=lic_obj.id, machine_id="mach-race-seat-1"))
                     other.commit()
                 finally:
                     other.close()
+                raise IntegrityError("simulated concurrent seat insert", {}, Exception("UNIQUE constraint failed"))
             orig_commit()
 
         monkeypatch.setattr(db, "commit", racing_commit)
@@ -2027,3 +2033,224 @@ def test_spoofed_header_rate_limits_and_secondary_buckets(client, monkeypatch):
         ).status_code
         == 200
     )
+
+
+def test_l3_11_1_shop_online_tokens_include_bounded_recheck_after(client):
+    # 1. shop_yearly -> recheck_after = iat + 30d (since exp is ~366d out), grace_until > exp
+    r_yr = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={
+            "product": "pro3dworks",
+            "plan": "shop_yearly",
+            "email": "shop-yr-recheck@shop.com",
+            "allow_offline_file": True,
+        },
+    )
+    assert r_yr.status_code == 201
+    yr_id = r_yr.json()["id"]
+    yr_key = r_yr.json()["license_key"]
+
+    r_act_yr = client.post(
+        "/api/software/license/activate",
+        json={"product": "pro3dworks", "license_key": yr_key, "machine_id": "mach-shop-yr-1"},
+    )
+    assert r_act_yr.status_code == 200
+    yr_claims = verify_envelope(r_act_yr.json()["token"])
+    assert yr_claims is not None
+    assert yr_claims["exp"] is not None
+    assert yr_claims["grace_until"] > yr_claims["exp"]
+    assert yr_claims["recheck_after"] == yr_claims["iat"] + 30 * 86400
+
+    r_ref_yr = client.post(
+        "/api/software/license/refresh",
+        json={"product": "pro3dworks", "license_key": yr_key, "machine_id": "mach-shop-yr-1"},
+    )
+    assert r_ref_yr.status_code == 200
+    yr_ref_claims = verify_envelope(r_ref_yr.json()["token"])
+    assert yr_ref_claims is not None
+    assert yr_ref_claims["recheck_after"] == yr_ref_claims["iat"] + 30 * 86400
+
+    # Admin offline export for shop_yearly must NOT include recheck_after
+    r_off_yr = client.get(
+        f"/api/admin/software/licenses/{yr_id}/offline-token?machine_id=mach-shop-airgap-1",
+        headers=ADMIN,
+    )
+    assert r_off_yr.status_code == 200
+    off_yr_claims = verify_envelope(r_off_yr.json()["token"])
+    assert off_yr_claims is not None
+    assert "recheck_after" not in off_yr_claims
+
+    # 2. shop_monthly with exp < iat + 30d -> recheck_after is clamped to exp
+    r_mo = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={
+            "product": "pro3dworks",
+            "plan": "shop_monthly",
+            "email": "shop-mo-recheck@shop.com",
+            "days_valid": 10,
+        },
+    )
+    assert r_mo.status_code == 201
+    mo_key = r_mo.json()["license_key"]
+    r_act_mo = client.post(
+        "/api/software/license/activate",
+        json={"product": "pro3dworks", "license_key": mo_key, "machine_id": "mach-shop-mo-1"},
+    )
+    assert r_act_mo.status_code == 200
+    mo_claims = verify_envelope(r_act_mo.json()["token"])
+    assert mo_claims is not None
+    assert mo_claims["recheck_after"] == mo_claims["exp"]
+    assert mo_claims["grace_until"] > mo_claims["exp"]
+
+
+def test_l3_11_2_non_software_pi_metadata_booking_and_partial_refund_safety(client):
+    from app import software_licensing as sl
+    from app.consult_models import ConsultBooking, ConsultCharge
+
+    r_lic = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={"product": "pro3dworks", "plan": "perpetual", "email": "l3112@shop.com"},
+    )
+    assert r_lic.status_code == 201
+    lic_id = r_lic.json()["id"]
+
+    db = SessionLocal()
+    try:
+        lic = db.get(SoftwareLicense, lic_id)
+        assert lic is not None
+        lic.stripe_customer_id = "cus_l3112_shared"
+        lic.stripe_payment_intent_id = "pi_l3112_sw"
+
+        booking = ConsultBooking(
+            ref="C-L3112TEST1",
+            status="confirmed",
+            start_at=datetime.now(timezone.utc) + timedelta(days=2),
+            end_at=datetime.now(timezone.utc) + timedelta(days=2, hours=1),
+            minutes=60,
+            full_name="Consult Client",
+            email="l3112@shop.com",
+            stripe_customer_id="cus_l3112_consult_shared",
+            hold_payment_intent_id="pi_l3112_hold",
+        )
+        db.add(booking)
+        db.flush()
+        db.add(
+            ConsultCharge(
+                booking_id=booking.id,
+                kind="charge",
+                reason="meeting",
+                idempotency_key="idem_l3112_1",
+                amount_cents=25000,
+                status="succeeded",
+                stripe_payment_intent_id="pi_l3112_consult_chg",
+            )
+        )
+        db.commit()
+
+        assert sl._is_non_software_pi(db, "pi_l3112_consult_chg") is True
+        assert sl._is_non_software_pi(db, "pi_l3112_hold") is True
+        assert sl._is_non_software_pi(db, "pi_l3112_sw") is False
+
+        # Consult Charge / Hold refund sharing customer must NOT revoke software license
+        assert (
+            sl.handle_software_stripe_event(
+                db,
+                "charge.refunded",
+                {
+                    "payment_intent": "pi_l3112_consult_chg",
+                    "customer": "cus_l3112_shared",
+                    "refunded": True,
+                },
+            )
+            is False
+        )
+        assert (
+            sl.handle_software_stripe_event(
+                db,
+                "charge.dispute.created",
+                {
+                    "payment_intent": "pi_l3112_hold",
+                    "customer": "cus_l3112_shared",
+                },
+            )
+            is False
+        )
+
+        # Non-software metadata must NEVER match software license
+        for bad_meta in (
+            {"kind": "consult", "booking_id": "123"},
+            {"kind": "live_course", "registration_id": "99"},
+            {"cohort_id": "gt-2026"},
+            {"product": "consulting"},
+        ):
+            assert (
+                sl.handle_software_stripe_event(
+                    db,
+                    "charge.dispute.created",
+                    {
+                        "payment_intent": "pi_l3112_unknown",
+                        "customer": "cus_l3112_shared",
+                        "metadata": bad_meta,
+                    },
+                )
+                is False
+            )
+
+        # Invoice on perpetual license or mismatched subscription must NOT match via customer fallback
+        assert (
+            sl.handle_software_stripe_event(
+                db,
+                "charge.refunded",
+                {
+                    "id": "ch_l3112_inv",
+                    "invoice": "in_unrelated_sub",
+                    "customer": "cus_l3112_shared",
+                    "refunded": True,
+                },
+            )
+            is False
+        )
+
+        # Partial refund edge cases:
+        # a) refunded=False with missing/0 amounts -> treated as partial (NOT revoked)
+        assert (
+            sl.handle_software_stripe_event(
+                db,
+                "charge.refunded",
+                {"payment_intent": "pi_l3112_sw", "refunded": False, "amount": 0, "amount_refunded": 0},
+            )
+            is False
+        )
+        # b) partial amount_refunded < amount even when refunded flag omitted -> NOT revoked
+        assert (
+            sl.handle_software_stripe_event(
+                db,
+                "charge.refunded",
+                {"payment_intent": "pi_l3112_sw", "amount": 1000, "amount_refunded": 400},
+            )
+            is False
+        )
+        db.refresh(lic)
+        assert lic.status == "active"
+
+        # c) refunded=False BUT amount > 0 and amount_refunded >= amount -> full refund, REVOKED
+        assert (
+            sl.handle_software_stripe_event(
+                db,
+                "charge.refunded",
+                {
+                    "payment_intent": "pi_l3112_sw",
+                    "refunded": False,
+                    "amount": 1000,
+                    "amount_refunded": 1000,
+                },
+            )
+            is True
+        )
+        db.refresh(lic)
+        assert lic.status == "revoked"
+    finally:
+        db.close()

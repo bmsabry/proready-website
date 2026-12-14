@@ -110,21 +110,50 @@ def test_public_software_list_has_seeded_pro3dworks(client, monkeypatch):
     row = next(p for p in products if p["slug"] == "pro3dworks")
     assert set(row) == {"slug", "name", "blurb", "latest_version", "download_count", "asset_path"}
     assert row["name"] == "Pro3DWorks"
-    assert row["latest_version"] == "3.2.9"
+    assert row["latest_version"] == "3.2.11"
     assert row["download_count"] == 0
+
+
+def test_pro3dworks_version_manifest_matches_seeded_latest_version():
+    from pathlib import Path
+    from app.models import SoftwareProduct
+
+    repo_root = Path(__file__).resolve().parents[2]
+    manifest = json.loads(
+        (repo_root / "public" / "pro3dworks-version.json").read_text(encoding="utf-8")
+    )
+    db = SessionLocal()
+    try:
+        seeded = (
+            db.query(SoftwareProduct)
+            .filter(SoftwareProduct.slug == "pro3dworks")
+            .one()
+        )
+        seeded_installer = (
+            db.query(SoftwareProduct)
+            .filter(SoftwareProduct.slug == "pro3dworks-installer")
+            .one()
+        )
+        assert manifest["latest"] == seeded.latest_version
+        assert manifest["version"] == seeded.latest_version
+        assert seeded_installer.latest_version == seeded.latest_version
+        assert f"v{manifest['latest']}/" in manifest["nativeKitUrl"]
+    finally:
+        db.close()
 
 
 def test_installer_slug_live_version_maps_to_pro3dworks_manifest(monkeypatch):
     import httpx
     from app.routes import software as software_routes
 
+    mock_ver = "9.8.7"
     requested_urls: list[str] = []
 
     class FakeResp:
         status_code = 200
 
         def json(self):
-            return {"latest": "3.2.10"}
+            return {"latest": mock_ver}
 
     def fake_get(url, timeout=4.0):
         requested_urls.append(url)
@@ -133,8 +162,8 @@ def test_installer_slug_live_version_maps_to_pro3dworks_manifest(monkeypatch):
     software_routes._live_version_cache.clear()
     monkeypatch.setattr(httpx, "get", fake_get)
     try:
-        ver = software_routes._live_version("pro3dworks-installer", "3.2.9")
-        assert ver == "3.2.10"
+        ver = software_routes._live_version("pro3dworks-installer", "0.0.0")
+        assert ver == mock_ver
         assert requested_urls == ["https://www.proreadyengineer.com/pro3dworks-version.json"]
     finally:
         software_routes._live_version_cache.clear()

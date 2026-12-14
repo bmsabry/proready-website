@@ -25,12 +25,14 @@ const REGISTRY_TTL_SECONDS = 300;
 // wait on that. The aborted request still wakes the server for the retry.
 const REGISTRY_TIMEOUT_MS = 6000;
 
+const PRO3DWORKS_VERSION = '3.2.11';
+
 // Safety net for API downtime. Registry entries win whenever it's reachable.
 const STATIC_ASSET_PATHS = {
   pro3dworks: '/downloads/Pro3DWorks-Setup-x64.exe',
   'pro3dworks-installer': '/downloads/Pro3DWorks-Setup-x64.exe',
   'pro3dworks-native-kit':
-    'https://github.com/bmsabry/Pro3DWorks/releases/download/v3.2.10/Pro3DWorks-v3.2.10-Windows-Native-Kit.zip',
+    `https://github.com/bmsabry/Pro3DWorks/releases/download/v${PRO3DWORKS_VERSION}/Pro3DWorks-v${PRO3DWORKS_VERSION}-Windows-Native-Kit.zip`,
 };
 
 async function lookupAssetPath(slug, waitUntil) {
@@ -57,9 +59,18 @@ async function lookupAssetPath(slug, waitUntil) {
 function isSafeSameOriginPath(assetPath) {
   if (typeof assetPath !== 'string' || !assetPath) return false;
   if (/[\x00-\x1f\x7f\\]/.test(assetPath)) return false;
+  if (/%2e/i.test(assetPath) || /%2f/i.test(assetPath) || /%5c/i.test(assetPath)) return false;
   if (!assetPath.startsWith('/') || assetPath.startsWith('//')) return false;
   const pathOnly = assetPath.split(/[?#]/)[0];
   if (pathOnly.split('/').includes('..')) return false;
+  try {
+    const decoded = decodeURIComponent(pathOnly);
+    if (/[\x00-\x1f\x7f\\]/.test(decoded)) return false;
+    if (decoded.startsWith('//') || !decoded.startsWith('/')) return false;
+    if (decoded.split('/').includes('..')) return false;
+  } catch (e) {
+    return false;
+  }
   return true;
 }
 
@@ -113,7 +124,12 @@ export async function onRequestGet(context) {
     assetUrl.pathname.startsWith('/bmsabry/Pro3DWorks/');
 
   if (!isCompiledStaticExternal) {
-    if (!isSafeSameOriginPath(assetPath) || assetUrl.origin !== requestUrl.origin) {
+    if (
+      !isSafeSameOriginPath(assetPath) ||
+      assetUrl.origin !== requestUrl.origin ||
+      !assetUrl.pathname.startsWith('/downloads/') ||
+      assetUrl.pathname.split('/').includes('..')
+    ) {
       return new Response('Invalid asset path', { status: 400 });
     }
   }
@@ -161,6 +177,12 @@ export async function onRequestGet(context) {
     return new Response(asset.body, { status: 200, headers });
   } catch (e) {
     // Fail-open: uncounted is better than broken (same-origin verified above).
-    return Response.redirect(assetUrl.toString(), 302);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: assetUrl.toString(),
+        'Cache-Control': 'no-store',
+      },
+    });
   }
 }

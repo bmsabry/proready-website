@@ -17,8 +17,9 @@ so removing one would orphan its history. Hide it instead (status='hidden').
 """
 from __future__ import annotations
 
+import re
 from typing import List, Literal, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
@@ -44,15 +45,26 @@ def _validate_asset_path(value: Optional[str]) -> Optional[str]:
     clean = value.strip()
     if not clean:
         return ""
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in clean) or "\\" in clean:
-        raise ValueError("asset_path contains invalid characters.")
-    if clean.startswith("//") or not clean.startswith("/"):
-        raise ValueError("asset_path must be a same-origin path starting with '/'.")
-    parsed = urlparse(clean)
-    if parsed.scheme or parsed.netloc:
-        raise ValueError("asset_path must not specify a URL scheme or host.")
-    if ".." in parsed.path.split("/"):
-        raise ValueError("asset_path must not contain '..' path segments.")
+    # Check both raw and percent-decoded forms (including double-encoding) to block encoded traversal/slashes/control chars.
+    candidates = [clean]
+    decoded = unquote(clean)
+    candidates.append(decoded)
+    decoded_twice = unquote(decoded)
+    if decoded_twice != decoded:
+        candidates.append(decoded_twice)
+
+    for cand in candidates:
+        if re.search(r"%(?:2e|2f|5c)", cand, re.I):
+            raise ValueError("asset_path contains disallowed percent-encoded path characters.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in cand) or "\\" in cand:
+            raise ValueError("asset_path contains invalid characters.")
+        if cand.startswith("//") or not cand.startswith("/"):
+            raise ValueError("asset_path must be a same-origin path starting with '/'.")
+        parsed = urlparse(cand)
+        if parsed.scheme or parsed.netloc:
+            raise ValueError("asset_path must not specify a URL scheme or host.")
+        if ".." in parsed.path.split("/") or ".." in unquote(parsed.path).split("/"):
+            raise ValueError("asset_path must not contain '..' path segments.")
     return clean
 
 

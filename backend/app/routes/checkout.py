@@ -28,7 +28,10 @@ payment_status is actually 'paid'.
 """
 from __future__ import annotations
 
+import inspect
 import logging
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -39,7 +42,7 @@ from sqlalchemy.orm import Session
 from .. import academy as svc
 from .. import offers
 from ..config import get_settings
-from ..db import get_db
+from ..db import SessionLocal, get_db
 from ..emailer import purchase_welcome_html, send_email
 from ..learner_auth import issue_login_token
 from ..models import Learner, Order, Product
@@ -561,17 +564,163 @@ def fulfil_advanced_cert(db: Session, session_obj: dict) -> None:
     log.info("Advanced certification opened for %s (%s), order %s", learner.email, product_code, order.id)
 
 
+@contextmanager
+def _webhook_db_session(app_obj: Any) -> Iterator[Session]:
+    """Open a DB session on the worker thread, honoring FastAPI get_db overrides."""
+    overrides = getattr(app_obj, "dependency_overrides", None) or {}
+    override = overrides.get(get_db)
+    if override is not None:
+        res = override()
+        if inspect.isgenerator(res):
+            with contextmanager(lambda: res)() as db:
+                yield db
+            return
+        try:
+            yield res
+        finally:
+            close = getattr(res, "close", None)
+            if callable(close):
+                close()
+        return
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def _process_stripe_webhook_event(
+    app_obj: Any, kind: str, obj: dict, created: Any
+) -> int:
+    """Execute Stripe webhook DB work inside a single threadpool worker session.
+
+    Returns a consulting booking_id if post-response confirmation work should be
+    enqueued on BackgroundTasks, else 0.
+    """
+    def _is_live_course(session_obj: dict) -> bool:
+        return (session_obj.get("metadata") or {}).get("kind") == "live_course"
+
+    def _is_advanced_cert(session_obj: dict) -> bool:
+        return (session_obj.get("metadata") or {}).get("kind") == "advanced_cert"
+
+    with _webhook_db_session(app_obj) as db:
+        if kind.startswith("checkout.session.") and (obj.get("metadata") or {}).get("kind") == "consult":
+            if kind == "checkout.session.completed":
+                from .. import consult  # noqa: PLC0415
+
+                outcome = consult.on_checkout_completed(
+                    db, dict(obj), None,
+                    event_created=created, defer_confirmation=True,
+                )
+                log.info("Consult checkout %s: %s", obj.get("id"), outcome)
+                if outcome == "confirmed":
+                    try:
+                        booking_id = int((obj.get("metadata") or {}).get("booking_id") or 0)
+                    except (TypeError, ValueError):
+                        booking_id = 0
+                    return booking_id
+            return 0
+
+        if kind == "charge.refunded":
+            from .. import consult_money  # noqa: PLC0415
+
+            if consult_money.note_stripe_refund(
+                db, str(obj.get("payment_intent") or ""), int(obj.get("amount_refunded") or 0),
+            ):
+                return 0
+
+        if kind in ("charge.dispute.created", "charge.dispute.closed"):
+            from .. import consult_auto  # noqa: PLC0415
+
+            if consult_auto.note_dispute(db, kind, dict(obj)):
+                return 0
+
+        # Desktop software licenses (app/software_licensing.py): handles
+        # checkout sessions tagged metadata.kind == 'software_license', plus
+        # subscription renewals / failures / cancellations / refunds belonging to
+        # existing SoftwareLicense rows. Unrelated events fall through below.
+        if (
+            (kind.startswith("checkout.session.") and (obj.get("metadata") or {}).get("kind") == "software_license")
+            or kind in ("invoice.paid", "invoice.payment_failed", "customer.subscription.updated", "customer.subscription.deleted", "charge.refunded", "charge.dispute.created")
+        ):
+            from ..software_licensing import handle_software_stripe_event  # noqa: PLC0415
+
+            if handle_software_stripe_event(db, kind, dict(obj)):
+                return 0
+
+        if kind == "checkout.session.completed" and _is_advanced_cert(obj):
+            if obj.get("payment_status") == "paid":
+                fulfil_advanced_cert(db, dict(obj))
+            else:
+                log.info("Advanced-cert checkout %s completed unpaid — waiting", obj.get("id"))
+        elif kind == "checkout.session.async_payment_succeeded" and _is_advanced_cert(obj):
+            fulfil_advanced_cert(db, dict(obj))
+        elif kind == "checkout.session.async_payment_failed" and _is_advanced_cert(obj):
+            order = db.execute(
+                select(Order).where(Order.provider_ref == obj.get("id"))
+            ).scalar_one_or_none()
+            if order is not None and order.status != "paid":
+                order.status = "failed"
+                db.commit()
+        elif kind == "checkout.session.completed":
+            if _is_live_course(obj):
+                from .payments import fulfil_live_session  # noqa: PLC0415
+
+                fulfil_live_session(db, dict(obj))
+            elif obj.get("payment_status") == "paid":
+                _fulfil(db, dict(obj))
+            else:
+                log.info(
+                    "Checkout completed unpaid (%s) — provisional grant", obj.get("id")
+                )
+                _fulfil(db, dict(obj), provisional=True)
+        elif kind == "checkout.session.async_payment_succeeded":
+            if _is_live_course(obj):
+                from .payments import fulfil_live_session  # noqa: PLC0415
+
+                fulfil_live_session(db, dict(obj))
+            else:
+                _fulfil(db, dict(obj))
+        elif kind == "checkout.session.async_payment_failed":
+            if _is_live_course(obj):
+                from .payments import live_payment_failed  # noqa: PLC0415
+
+                live_payment_failed(db, dict(obj))
+            else:
+                _payment_failed(db, dict(obj))
+        elif kind == "charge.refunded":
+            amount = int(obj.get("amount") or 0)
+            amount_refunded = int(obj.get("amount_refunded") or 0)
+            partial = (
+                (obj.get("refunded") is False and (amount <= 0 or amount_refunded < amount))
+                or (amount > 0 and 0 < amount_refunded < amount)
+            )
+            if partial:
+                log.info(
+                    "Partial refund on %s (%s of %s): access kept",
+                    obj.get("payment_intent"), obj.get("amount_refunded"), obj.get("amount"),
+                )
+            else:
+                _revoke_for_payment(db, str(obj.get("payment_intent") or ""), "refunded")
+        elif kind == "charge.dispute.created":
+            _revoke_for_payment(db, str(obj.get("payment_intent") or ""), "disputed")
+        else:
+            log.debug("Ignoring Stripe event %s", kind)
+
+    return 0
+
+
 @router.post("/webhook/stripe")
 async def stripe_webhook(
     request: Request,
     background: BackgroundTasks,
     stripe_signature: str = Header(default="", alias="Stripe-Signature"),
-    db: Session = Depends(get_db),
 ) -> dict:
     """Stripe event sink.
 
     The raw body is required for signature verification — read it before
-    anything parses it as JSON. An unverified body is never acted on.
+    anything parses it as JSON. An unverified body is never acted on, and no
+    DB session is opened until signature verification succeeds.
     """
     settings = get_settings()
     if not settings.STRIPE_WEBHOOK_SECRET:
@@ -593,146 +742,16 @@ async def stripe_webhook(
         ) from exc
 
     kind = event["type"]
-    obj = event["data"]["object"]
+    obj = dict(event["data"]["object"])
+    created = event["created"] if "created" in event else None
 
-    # Live-cohort seats ride the same webhook: their sessions are tagged
-    # metadata.kind == 'live_course' by /api/payments/live/stripe/checkout.
-    # Lazy import — payments.py imports _stripe from this module at import
-    # time, so importing it back at module level would be circular.
-    def _is_live_course(session_obj: dict) -> bool:
-        return (session_obj.get("metadata") or {}).get("kind") == "live_course"
+    booking_id = await run_in_threadpool(
+        _process_stripe_webhook_event, request.app, kind, obj, created
+    )
+    if booking_id:
+        from .. import consult  # noqa: PLC0415
 
-    def _is_advanced_cert(session_obj: dict) -> bool:
-        return (session_obj.get("metadata") or {}).get("kind") == "advanced_cert"
-
-    # Consulting calls (app/consult.py) are handled first and completely, so
-    # the branches below never see their events. Their card page is a setup-
-    # mode session tagged metadata.kind == 'consult': completing it saves the
-    # card and confirms the booking (idempotent, in any order of delivery; a
-    # failure to read the card or the calendar raises, and Stripe delivers
-    # the event again). A refund on one of their payments is noted on the
-    # booking's ledger.
-    #
-    # This handler is `async`, so anything called directly here runs on the
-    # server's one event loop and stops every other request while it waits
-    # for Stripe, Google or the email service. The consulting work therefore
-    # runs in the thread pool, and what follows a confirmation (two emails,
-    # and the hold when the call is near) runs after the answer has gone to
-    # Stripe: a slow answer is what makes Stripe deliver an event again.
-    if kind.startswith("checkout.session.") and (obj.get("metadata") or {}).get("kind") == "consult":
-        if kind == "checkout.session.completed":
-            from .. import consult  # noqa: PLC0415
-
-            created = event["created"] if "created" in event else None
-            outcome = await run_in_threadpool(
-                consult.on_checkout_completed, db, dict(obj), None,
-                event_created=created, defer_confirmation=True,
-            )
-            log.info("Consult checkout %s: %s", obj.get("id"), outcome)
-            if outcome == "confirmed":
-                try:
-                    booking_id = int((obj.get("metadata") or {}).get("booking_id") or 0)
-                except (TypeError, ValueError):
-                    booking_id = 0
-                if booking_id:
-                    background.add_task(consult.finish_confirmation_later, booking_id)
-        return {"received": True}
-    if kind == "charge.refunded":
-        from .. import consult_money  # noqa: PLC0415
-
-        if await run_in_threadpool(
-            consult_money.note_stripe_refund,
-            db, str(obj.get("payment_intent") or ""), int(obj.get("amount_refunded") or 0),
-        ):
-            return {"received": True}
-    if kind in ("charge.dispute.created", "charge.dispute.closed"):
-        # A dispute on a consulting payment goes on that booking's timeline
-        # and to the owner (idempotent). Any other disputed payment is not
-        # theirs: note_dispute says so and the branches below run as before.
-        from .. import consult_auto  # noqa: PLC0415
-
-        if await run_in_threadpool(consult_auto.note_dispute, db, kind, dict(obj)):
-            return {"received": True}
-
-    # Desktop software licenses (app/software_licensing.py): handles
-    # checkout sessions tagged metadata.kind == 'software_license', plus
-    # subscription renewals / failures / cancellations / refunds belonging to
-    # existing SoftwareLicense rows. Unrelated events fall through below.
-    if (
-        (kind.startswith("checkout.session.") and (obj.get("metadata") or {}).get("kind") == "software_license")
-        or kind in ("invoice.paid", "invoice.payment_failed", "customer.subscription.updated", "customer.subscription.deleted", "charge.refunded", "charge.dispute.created")
-    ):
-        from ..software_licensing import handle_software_stripe_event  # noqa: PLC0415
-
-        if await run_in_threadpool(handle_software_stripe_event, db, kind, dict(obj)):
-            return {"received": True}
-
-    if kind == "checkout.session.completed" and _is_advanced_cert(obj):
-        # Examined-tier purchase: no enrollment to grant — open the written
-        # examination. Card only in practice; an unpaid (ACH) completion is
-        # held until async_payment_succeeded.
-        if obj.get("payment_status") == "paid":
-            fulfil_advanced_cert(db, dict(obj))
-        else:
-            log.info("Advanced-cert checkout %s completed unpaid — waiting", obj.get("id"))
-    elif kind == "checkout.session.async_payment_succeeded" and _is_advanced_cert(obj):
-        fulfil_advanced_cert(db, dict(obj))
-    elif kind == "checkout.session.async_payment_failed" and _is_advanced_cert(obj):
-        order = db.execute(
-            select(Order).where(Order.provider_ref == obj.get("id"))
-        ).scalar_one_or_none()
-        if order is not None and order.status != "paid":
-            order.status = "failed"
-            db.commit()
-    elif kind == "checkout.session.completed":
-        if _is_live_course(obj):
-            # fulfil_live_session inspects payment_status itself: paid (card)
-            # settles the seat now; unpaid (ACH pending) holds it with a note.
-            from .payments import fulfil_live_session  # noqa: PLC0415
-
-            fulfil_live_session(db, dict(obj))
-        elif obj.get("payment_status") == "paid":
-            _fulfil(db, dict(obj))
-        else:
-            # ACH delayed notification: grant provisional access now; the bank
-            # confirms via async_payment_succeeded/_failed in ~4-5 business
-            # days, and settlement_ok revokes at 7 if it never answers.
-            log.info(
-                "Checkout completed unpaid (%s) — provisional grant", obj.get("id")
-            )
-            _fulfil(db, dict(obj), provisional=True)
-    elif kind == "checkout.session.async_payment_succeeded":
-        if _is_live_course(obj):
-            from .payments import fulfil_live_session  # noqa: PLC0415
-
-            fulfil_live_session(db, dict(obj))
-        else:
-            _fulfil(db, dict(obj))
-    elif kind == "checkout.session.async_payment_failed":
-        if _is_live_course(obj):
-            from .payments import live_payment_failed  # noqa: PLC0415
-
-            live_payment_failed(db, dict(obj))
-        else:
-            _payment_failed(db, dict(obj))
-    elif kind == "charge.refunded":
-        # Stripe sends this event for a partial refund too (a goodwill
-        # discount, a fee adjustment); only `refunded: true` means the whole
-        # amount went back. A partial refund leaves the learner's access alone.
-        partial = obj.get("refunded") is False and int(obj.get("amount_refunded") or 0) < int(
-            obj.get("amount") or 0
-        )
-        if partial:
-            log.info(
-                "Partial refund on %s (%s of %s): access kept",
-                obj.get("payment_intent"), obj.get("amount_refunded"), obj.get("amount"),
-            )
-        else:
-            _revoke_for_payment(db, str(obj.get("payment_intent") or ""), "refunded")
-    elif kind == "charge.dispute.created":
-        _revoke_for_payment(db, str(obj.get("payment_intent") or ""), "disputed")
-    else:
-        log.debug("Ignoring Stripe event %s", kind)
+        background.add_task(consult.finish_confirmation_later, booking_id)
 
     return {"received": True}
 

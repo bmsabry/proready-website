@@ -753,3 +753,237 @@ def test_l5_5_software_ui_labels_match_desktop_app(client):
     assert "Help → License, 15-Day Trial &amp; Billing…" in welcome_src
     assert "Activate Key" in welcome_src
     assert "license_key_masked" in welcome_src
+
+
+def test_l3_11_3_webhooks_verify_signature_before_db_and_honor_get_db_override(client, monkeypatch):
+    from app.db import get_db
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "sk_test_webhook")
+    monkeypatch.setattr(settings, "STRIPE_WEBHOOK_SECRET", "whsec_test_webhook")
+
+    class BadSigStripe:
+        class Webhook:
+            @staticmethod
+            def construct_event(payload, sig, secret):
+                raise ValueError("bad signature")
+
+    monkeypatch.setattr(checkout_routes, "_stripe", lambda: BadSigStripe)
+
+    db_calls: list[str] = []
+
+    def fail_if_opened():
+        db_calls.append("opened")
+        s = SessionLocal()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = fail_if_opened
+    try:
+        r_sw = client.post(
+            "/api/software/webhook/stripe",
+            json={},
+            headers={"Stripe-Signature": "bad"},
+        )
+        assert r_sw.status_code == 400
+        r_ac = client.post(
+            "/api/academy/webhook/stripe",
+            json={},
+            headers={"Stripe-Signature": "bad"},
+        )
+        assert r_ac.status_code == 400
+        assert db_calls == [], "DB session must not open when Stripe signature verification fails"
+
+        class OkStripe:
+            class Webhook:
+                @staticmethod
+                def construct_event(payload, sig, secret):
+                    return {"type": "invoice.paid", "data": {"object": {"subscription": "sub_override_none"}}}
+
+        monkeypatch.setattr(checkout_routes, "_stripe", lambda: OkStripe)
+
+        seen_threads: list[int] = []
+
+        def tracked_override():
+            seen_threads.append(threading.get_ident())
+            s = SessionLocal()
+            try:
+                yield s
+            finally:
+                s.close()
+
+        app.dependency_overrides[get_db] = tracked_override
+        r_sw_ok = client.post(
+            "/api/software/webhook/stripe",
+            json={},
+            headers={"Stripe-Signature": "good"},
+        )
+        assert r_sw_ok.status_code == 200
+        r_ac_ok = client.post(
+            "/api/academy/webhook/stripe",
+            json={},
+            headers={"Stripe-Signature": "good"},
+        )
+        assert r_ac_ok.status_code == 200
+        assert len(seen_threads) == 2
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_l3_11_4_lock_license_row_handles_autobegin_and_active_tx():
+    from sqlalchemy import text
+
+    db = SessionLocal()
+    try:
+        lic = SoftwareLicense(
+            product="pro3dworks",
+            license_key="P3DW-LOCK-1111-2222-3333",
+            plan="pro_monthly",
+            status="active",
+            email="lock-tx@shop.com",
+            max_seats=3,
+        )
+        db.add(lic)
+        db.commit()
+        db.refresh(lic)
+
+        # 1. After a SELECT (SQLAlchemy DEFERRED autobegin), lock_license_row drops stale snapshot cleanly
+        db.execute(text("SELECT 1"))
+        assert db.in_transaction()
+        with sl.lock_license_row(db, lic.id) as locked:
+            assert locked is not None and locked.id == lic.id
+
+        # 2. Inside an explicit DML transaction, lock_license_row does not raise "cannot start a transaction within a transaction"
+        db.execute(
+            text("UPDATE software_licenses SET company = 'TxCo' WHERE id = :id"),
+            {"id": lic.id},
+        )
+        with sl.lock_license_row(db, lic.id) as locked2:
+            assert locked2 is not None and locked2.company == "TxCo"
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_l3_11_5_ip_strips_ports_unwraps_ipv4_mapped_and_combines_xff_headers(monkeypatch):
+    def make_req(client_host: str, header_pairs: list[tuple[str, str]]) -> Request:
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/software/plans",
+            "headers": [(k.lower().encode(), v.encode()) for k, v in header_pairs],
+            "client": (client_host, 12345),
+        }
+        return Request(scope)
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "TRUST_CF_CONNECTING_IP", True)
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_CIDRS", "173.245.48.0/20")
+
+    # Multiple X-Forwarded-For headers combined in order + ports stripped + IPv4-mapped unwrapped
+    req_multi = make_req(
+        "::ffff:10.0.0.5",
+        [
+            ("X-Forwarded-For", "198.51.100.10:54321"),
+            ("X-Forwarded-For", "[::ffff:173.245.48.25]:8443, [::1]:9000"),
+            ("CF-Connecting-IP", "203.0.113.44:443"),
+        ],
+    )
+    assert sb._ip(req_multi) == "203.0.113.44"
+
+    # IPv6 with port stripped when XFF selects client hop
+    monkeypatch.setattr(settings, "TRUST_CF_CONNECTING_IP", False)
+    req_v6 = make_req(
+        "[::1]:1234",
+        [
+            ("X-Forwarded-For", "[2001:db8::42]:51234"),
+            ("X-Forwarded-For", "::ffff:192.168.1.2"),
+        ],
+    )
+    assert sb._ip(req_v6) == "2001:db8::42"
+
+    # Untrusted peer with port and IPv4-mapped prefix returns unwrapped IPv4
+    assert sb._ip(make_req("::ffff:198.51.100.77", [])) == "198.51.100.77"
+    assert sb._ip(make_req("198.51.100.78:9999", [])) == "198.51.100.78"
+
+
+def test_l3_11_7_redaction_and_shell_escaping(monkeypatch):
+    # Lowercase p3dw-... key and padded P3DW1.<payload>=.<sig>== envelope are redacted
+    raw = (
+        "Key p3dw-abcd-efgh-ijkl-mnop and "
+        "Env P3DW1.eyJlbWFpbCI6ImJ1eWVyQHNob3AuY29tIn0=.sig_value_123=="
+    )
+    redacted = copies.redact_secrets(raw)
+    assert "p3dw-abcd-efgh-ijkl-mnop" not in redacted
+    assert "p3dw-****-****-****-mnop" in redacted
+    assert "eyJlbWFpbCI6ImJ1eWVyQHNob3AuY29tIn0=" not in redacted
+    assert "sig_value_123==" not in redacted
+    assert "P3DW1.(hidden).(hidden)" in redacted
+    assert copies.redact_secrets(redacted) == redacted
+
+    # _log_email redacts subject and error
+    db = SessionLocal()
+    try:
+        E._log_email(
+            db,
+            scope_kind="software",
+            scope_code="pro3dworks",
+            audience="buyer",
+            template="test_redact_log",
+            subject="Key p3dw-1234-5678-90ab-cdef failed",
+            recipient="redact-log@shop.com",
+            ok=False,
+            error="Error for P3DW1.eyJhIjoxfQ==.sig== portal https://billing.stripe.com/p/session/bps_secret",
+        )
+        row = (
+            db.query(EmailLog)
+            .filter(EmailLog.recipient == "redact-log@shop.com", EmailLog.template == "test_redact_log")
+            .one()
+        )
+        assert "1234-5678-90ab" not in row.subject
+        assert "p3dw-****-****-****-cdef" in row.subject
+        assert "eyJhIjoxfQ==" not in row.error
+        assert "bps_secret" not in row.error
+        assert "P3DW1.(hidden).(hidden)" in row.error
+    finally:
+        db.close()
+
+    # _shell escapes eyebrow and heading
+    rendered = E._shell('<script>alert(1)</script>', '<img src=x onerror=alert(1)> & Co', "<p>ok</p>")
+    assert "<script>alert(1)</script>" not in rendered
+    assert "<img src=x" not in rendered
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered
+    assert "&lt;img src=x onerror=alert(1)&gt; &amp; Co" in rendered
+
+
+def test_l3_11_8_encoded_path_traversal_and_download_function_guards(client):
+    encoded_bad_paths = [
+        "/downloads/%2e%2e/etc/passwd",
+        "/downloads/%2E%2E/etc/passwd",
+        "/downloads/%252e%252e/etc/passwd",
+        "/downloads/%2f%2fevil.com/x.exe",
+        "/downloads/bad%5cfile.exe",
+        "/downloads/bad%0d%0aX-Inject:1",
+        "/%2f/evil.com/x.exe",
+    ]
+    for idx, bad in enumerate(encoded_bad_paths):
+        r = client.post(
+            "/api/admin/software",
+            headers=ADMIN,
+            json={
+                "slug": f"enc-bad-asset-{idx}",
+                "name": "Encoded Bad Asset",
+                "asset_path": bad,
+            },
+        )
+        assert r.status_code == 422, f"Expected 422 for {bad!r}, got {r.status_code}"
+
+    dl_js = (
+        Path(__file__).resolve().parents[2] / "functions" / "download" / "[[slug]].js"
+    ).read_text(encoding="utf-8")
+    assert "PRO3DWORKS_VERSION = '3.2.11'" in dl_js
+    assert "/%2e/i" in dl_js and "/%2f/i" in dl_js and "/%5c/i" in dl_js
+    assert "assetUrl.pathname.startsWith('/downloads/')" in dl_js
+    assert "'Cache-Control': 'no-store'" in dl_js

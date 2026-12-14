@@ -45,8 +45,8 @@ _CONSULT_TOKEN_RE = re.compile(
     re.I,
 )
 _STRIPE_PORTAL_URL = re.compile(r"(https://billing\.stripe\.com/p/session/)[^\s\"'<>]+")
-_LICENSE_KEY = re.compile(r"P3DW-[A-Z0-9-]{8,}")
-_LICENSE_ENVELOPE = re.compile(r"P3DW1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+_LICENSE_KEY = re.compile(r"P3DW-[A-Z0-9-]{8,}", re.IGNORECASE)
+_LICENSE_ENVELOPE = re.compile(r"P3DW1\.[A-Za-z0-9_-]+=*\.[A-Za-z0-9_-]+=*")
 
 
 def _mask_key_match(m: re.Match[str]) -> str:

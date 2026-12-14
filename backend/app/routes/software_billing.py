@@ -7,7 +7,7 @@ import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -35,6 +35,7 @@ from ..software_licensing import (
     issue_license_status_token,
     issue_license_token,
     issue_trial_token,
+    lock_license_row,
     mask_license_key,
     public_key_b64,
     start_or_resume_trial,
@@ -115,10 +116,28 @@ def reset_rate_limits() -> None:
 
 
 def _address(text: str) -> str:
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end == -1:
+            return ""
+        rest = raw[end + 1 :]
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return ""
+        raw = raw[1:end]
+    elif raw.count(":") == 1 and "." in raw:
+        host, port = raw.rsplit(":", 1)
+        if port.isdigit():
+            raw = host
     try:
-        return str(ipaddress.ip_address((text or "").strip()))
+        addr = ipaddress.ip_address(raw)
     except ValueError:
         return ""
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return str(addr)
 
 
 _DEFAULT_TRUSTED_PROXY_NETS = (
@@ -140,6 +159,8 @@ def _is_internal_proxy(ip_str: str) -> bool:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
     return any(addr in net for net in _DEFAULT_TRUSTED_PROXY_NETS)
 
 
@@ -150,6 +171,8 @@ def _matches_trusted_proxy_cidrs(ip_str: str, settings: object) -> bool:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
     raw_cidrs = str(getattr(settings, "TRUSTED_PROXY_CIDRS", "") or "")
     for entry in raw_cidrs.split(","):
         cidr = entry.strip()
@@ -174,7 +197,8 @@ def _ip(request: Request) -> str:
     if not _is_trusted_proxy(peer_ip, settings):
         return peer_ip or peer_raw.strip() or "unknown"
 
-    xff = request.headers.get("x-forwarded-for") or ""
+    xff_headers = request.headers.getlist("x-forwarded-for")
+    xff = ",".join(xff_headers) if xff_headers else ""
     if getattr(settings, "TRUST_CF_CONNECTING_IP", False):
         edge_hop = ""
         if xff:
@@ -489,7 +513,7 @@ def activate_license(
     token = issue_license_token(
         lic,
         machine_id=body.machine_id.strip().lower(),
-        online_perpetual=(lic.plan == "perpetual"),
+        online_perpetual=True,
     )
     return {
         "ok": True,
@@ -512,90 +536,94 @@ def refresh_license(
     _limit_key("refresh_key", key)
     clean_machine = body.machine_id.strip().lower()
 
-    lic = db.execute(
+    lic_row = db.execute(
         select(SoftwareLicense).where(
             SoftwareLicense.product == product,
             SoftwareLicense.license_key == key,
         )
     ).scalar_one_or_none()
-    if lic is None:
+    if lic_row is None:
         raise HTTPException(status_code=404, detail="License key not found.")
 
-    active_rows = db.execute(
-        select(SoftwareActivation).where(
-            SoftwareActivation.license_id == lic.id,
-            SoftwareActivation.deactivated_at.is_(None),
-        )
-    ).scalars().all()
-    if lic.status == "revoked":
-        return {
-            "ok": True,
-            "entitled": False,
-            "status": "revoked",
-            "token": issue_license_status_token(
-                lic, machine_id=clean_machine, status="revoked"
-            ),
-            "seats_used": len(active_rows),
-            "max_seats": lic.max_seats,
-        }
+    with lock_license_row(db, lic_row.id) as lic:
+        if lic is None:
+            raise HTTPException(status_code=404, detail="License key not found.")
 
-    entitled = _is_license_entitled(lic)
-    if not entitled:
-        non_entitled_status = "canceled" if lic.status == "canceled" else "expired"
+        active_rows = db.execute(
+            select(SoftwareActivation).where(
+                SoftwareActivation.license_id == lic.id,
+                SoftwareActivation.deactivated_at.is_(None),
+            )
+        ).scalars().all()
+        if lic.status == "revoked":
+            return {
+                "ok": True,
+                "entitled": False,
+                "status": "revoked",
+                "token": issue_license_status_token(
+                    lic, machine_id=clean_machine, status="revoked"
+                ),
+                "seats_used": len(active_rows),
+                "max_seats": lic.max_seats,
+            }
+
+        entitled = _is_license_entitled(lic)
+        if not entitled:
+            non_entitled_status = "canceled" if lic.status == "canceled" else "expired"
+            return {
+                "ok": True,
+                "entitled": False,
+                "status": non_entitled_status,
+                "token": issue_license_status_token(
+                    lic, machine_id=clean_machine, status=non_entitled_status
+                ),
+                "seats_used": len(active_rows),
+                "max_seats": lic.max_seats,
+                "license": _license_summary(lic, len(active_rows)),
+            }
+
+        if len(active_rows) > max(1, int(lic.max_seats or 1)):
+            if _reconcile_excess_seats(db, lic):
+                db.commit()
+                active_rows = db.execute(
+                    select(SoftwareActivation).where(
+                        SoftwareActivation.license_id == lic.id,
+                        SoftwareActivation.deactivated_at.is_(None),
+                    )
+                ).scalars().all()
+
+        seat = next((r for r in active_rows if r.machine_id == clean_machine), None)
+        if seat is None:
+            return {
+                "ok": True,
+                "entitled": False,
+                "status": "seat_deactivated",
+                "token": issue_license_status_token(
+                    lic, machine_id=clean_machine, status="seat_deactivated"
+                ),
+                "seats_used": len(active_rows),
+                "max_seats": lic.max_seats,
+            }
+
+        seat.last_seen_at = datetime.now(timezone.utc)
+        if body.app_version.strip():
+            seat.app_version = body.app_version.strip()[:32]
+        db.commit()
+
+        token = issue_license_token(
+            lic,
+            machine_id=clean_machine,
+            online_perpetual=True,
+        )
         return {
             "ok": True,
-            "entitled": False,
-            "status": non_entitled_status,
-            "token": issue_license_status_token(
-                lic, machine_id=clean_machine, status=non_entitled_status
-            ),
+            "entitled": True,
+            "status": lic.status,
+            "token": token,
             "seats_used": len(active_rows),
             "max_seats": lic.max_seats,
             "license": _license_summary(lic, len(active_rows)),
         }
-
-    if len(active_rows) > max(1, int(lic.max_seats or 1)):
-        if _reconcile_excess_seats(db, lic):
-            db.commit()
-            active_rows = db.execute(
-                select(SoftwareActivation).where(
-                    SoftwareActivation.license_id == lic.id,
-                    SoftwareActivation.deactivated_at.is_(None),
-                )
-            ).scalars().all()
-
-    seat = next((r for r in active_rows if r.machine_id == clean_machine), None)
-    if seat is None:
-        return {
-            "ok": True,
-            "entitled": False,
-            "status": "seat_deactivated",
-            "token": issue_license_status_token(
-                lic, machine_id=clean_machine, status="seat_deactivated"
-            ),
-            "seats_used": len(active_rows),
-            "max_seats": lic.max_seats,
-        }
-
-    seat.last_seen_at = datetime.now(timezone.utc)
-    if body.app_version.strip():
-        seat.app_version = body.app_version.strip()[:32]
-    db.commit()
-
-    token = issue_license_token(
-        lic,
-        machine_id=clean_machine,
-        online_perpetual=(lic.plan == "perpetual"),
-    )
-    return {
-        "ok": True,
-        "entitled": True,
-        "status": lic.status,
-        "token": token,
-        "seats_used": len(active_rows),
-        "max_seats": lic.max_seats,
-        "license": _license_summary(lic, len(active_rows)),
-    }
 
 
 @public_router.post("/license/deactivate")
@@ -854,11 +882,20 @@ def create_billing_portal(
     )
 
 
+def _run_software_stripe_webhook(
+    app_obj: Any, event_type: str, obj: dict
+) -> bool:
+    with checkout_routes._webhook_db_session(app_obj) as db:
+        return handle_software_stripe_event(db, event_type, obj)
+
+
+_run_software_stripe_webhook.__name__ = "handle_software_stripe_event"
+
+
 @public_router.post("/webhook/stripe")
 async def software_stripe_webhook(
     request: Request,
     stripe_signature: str = Header(default="", alias="Stripe-Signature"),
-    db: Session = Depends(get_db),
 ) -> dict:
     settings = get_settings()
     if not settings.STRIPE_WEBHOOK_SECRET:
@@ -879,7 +916,10 @@ async def software_stripe_webhook(
         ) from exc
 
     handled = await run_in_threadpool(
-        handle_software_stripe_event, db, event["type"], dict(event["data"]["object"])
+        _run_software_stripe_webhook,
+        request.app,
+        event["type"],
+        dict(event["data"]["object"]),
     )
     return {"received": True, "handled": handled}
 
@@ -1104,19 +1144,14 @@ def admin_export_offline_token(
 def admin_revoke_license(
     license_id: int, body: AdminRevokeIn, db: Session = Depends(get_db)
 ) -> dict:
-    lic = db.execute(
-        select(SoftwareLicense)
-        .where(SoftwareLicense.id == license_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    ).scalar_one_or_none()
-    if lic is None:
-        raise HTTPException(status_code=404, detail="License not found.")
-    lic.status = "revoked"
-    if body.reason.strip():
-        lic.notes = (lic.notes + f"\nRevoked: {body.reason.strip()}").strip()
-    db.commit()
-    return {"ok": True, "license": _license_summary(lic)}
+    with lock_license_row(db, license_id) as lic:
+        if lic is None:
+            raise HTTPException(status_code=404, detail="License not found.")
+        lic.status = "revoked"
+        if body.reason.strip():
+            lic.notes = (lic.notes + f"\nRevoked: {body.reason.strip()}").strip()
+        db.commit()
+        return {"ok": True, "license": _license_summary(lic)}
 
 
 @admin_router.get("/trials")

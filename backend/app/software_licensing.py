@@ -19,10 +19,10 @@ import logging
 import os
 import secrets
 import threading
-from contextlib import nullcontext
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -30,7 +30,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -380,6 +380,17 @@ def issue_license_token(
             grace_ts = int((period_end + timedelta(days=grace_days)).timestamp())
         else:
             grace_ts = exp_ts
+        if (
+            online_perpetual
+            and effective_machine_id != "*"
+            and lic.status == "active"
+            and lic.plan in ("shop_monthly", "shop_yearly")
+        ):
+            recheck_ts = (
+                min(exp_ts, now_ts + 30 * 86400)
+                if exp_ts is not None
+                else now_ts + 30 * 86400
+            )
     elif online_perpetual and effective_machine_id != "*" and lic.status == "active":
         recheck_ts = now_ts + 30 * 86400
         grace_ts = recheck_ts + 7 * 86400
@@ -573,13 +584,72 @@ def _is_license_entitled(
     return False
 
 
-def _uses_row_locking(db: Session) -> bool:
+def _dialect_name(db: Session) -> str:
     try:
         bind = db.get_bind()
-        dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+        return str(getattr(getattr(bind, "dialect", None), "name", "") or "").lower()
     except Exception:
-        dialect_name = ""
-    return dialect_name in ("postgresql", "mysql", "mariadb", "oracle")
+        return ""
+
+
+def _uses_row_locking(db: Session) -> bool:
+    return _dialect_name(db) in ("postgresql", "mysql", "mariadb", "oracle")
+
+
+@contextmanager
+def lock_license_row(
+    db: Session, lic_id: int
+) -> Iterator[Optional[SoftwareLicense]]:
+    """Serialize license/seat mutations across PostgreSQL (FOR UPDATE) and SQLite (RLock + BEGIN IMMEDIATE)."""
+    dialect = _dialect_name(db)
+    if dialect != "sqlite" and _uses_row_locking(db):
+        locked = db.execute(
+            select(SoftwareLicense)
+            .where(SoftwareLicense.id == lic_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        yield locked
+        return
+
+    with _NON_FOR_UPDATE_SEAT_LOCK:
+        started_immediate = False
+        if dialect == "sqlite" or dialect == "":
+            if db.in_transaction():
+                # Drop SQLAlchemy's implicit DEFERRED autobegin read snapshot
+                # when no writes have occurred yet so BEGIN IMMEDIATE acquires
+                # a fresh write lock without "cannot start a transaction within a transaction".
+                driver_in_tx = False
+                try:
+                    raw_conn = getattr(db.connection(), "connection", None)
+                    driver_conn = getattr(raw_conn, "driver_connection", raw_conn)
+                    driver_in_tx = bool(getattr(driver_conn, "in_transaction", False))
+                except Exception:
+                    driver_in_tx = True
+                if not driver_in_tx and not (db.new or db.dirty or db.deleted):
+                    db.rollback()
+            if not db.in_transaction() and dialect == "sqlite":
+                db.execute(text("BEGIN IMMEDIATE"))
+                started_immediate = True
+        try:
+            locked = db.execute(
+                select(SoftwareLicense)
+                .where(SoftwareLicense.id == lic_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            yield locked
+        except BaseException:
+            if started_immediate and db.in_transaction():
+                db.rollback()
+            raise
+        finally:
+            if (
+                started_immediate
+                and db.in_transaction()
+                and not (db.new or db.dirty or db.deleted)
+            ):
+                db.rollback()
 
 
 def _reconcile_excess_seats(
@@ -622,21 +692,8 @@ def activate_machine_seat(
     clean_machine = machine_id.strip().lower()
     now = datetime.now(timezone.utc)
     lic_id = lic.id
-    use_row_lock = _uses_row_locking(db)
-    lock_ctx = nullcontext() if use_row_lock else _NON_FOR_UPDATE_SEAT_LOCK
 
-    with lock_ctx:
-        if not use_row_lock and db.in_transaction() and not (db.new or db.dirty or db.deleted):
-            # Drop any stale DEFERRED read snapshot acquired before taking the lock
-            # so SQLite sees concurrent commits and avoids SQLITE_BUSY on upgrade.
-            db.rollback()
-
-        locked = db.execute(
-            select(SoftwareLicense)
-            .where(SoftwareLicense.id == lic_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        ).scalar_one_or_none()
+    with lock_license_row(db, lic_id) as locked:
         if locked is None:
             return False, "inactive", 0
         lic = locked
@@ -1145,13 +1202,63 @@ def _find_license_by_payment_history(
 def _is_non_software_pi(db: Session, pi: str) -> bool:
     if not pi:
         return False
+    from .consult_models import ConsultBooking, ConsultCharge  # noqa: PLC0415
     from .models import Order, Registration  # noqa: PLC0415
 
     return (
         db.execute(select(Order.id).where(Order.payment_ref == pi)).first() is not None
         or db.execute(select(Registration.id).where(Registration.payment_ref == pi)).first()
         is not None
+        or db.execute(
+            select(ConsultCharge.id).where(ConsultCharge.stripe_payment_intent_id == pi)
+        ).first()
+        is not None
+        or db.execute(
+            select(ConsultBooking.id).where(ConsultBooking.hold_payment_intent_id == pi)
+        ).first()
+        is not None
     )
+
+
+def _is_non_software_metadata(db: Session, *objs: Optional[dict[str, Any]]) -> bool:
+    from .models import SoftwareProduct  # noqa: PLC0415
+
+    non_software_keys = (
+        "booking_id",
+        "booking_ref",
+        "ledger_id",
+        "registration_id",
+        "cohort_id",
+        "product_code",
+        "offer_id",
+        "learner_id",
+        "row_id",
+    )
+    known_products: Optional[set[str]] = None
+    for item in objs:
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("metadata")
+        if not isinstance(meta, dict) or not meta:
+            continue
+        kind = str(meta.get("kind") or "").strip().lower()
+        if kind and kind != "software_license":
+            return True
+        if kind != "software_license":
+            for key in non_software_keys:
+                if str(meta.get(key) or "").strip():
+                    return True
+            prod = str(meta.get("product") or "").strip().lower()
+            if prod:
+                if known_products is None:
+                    known_products = {
+                        str(s).strip().lower()
+                        for s in db.execute(select(SoftwareProduct.slug)).scalars().all()
+                    }
+                    known_products.add("pro3dworks")
+                if prod not in known_products:
+                    return True
+    return False
 
 
 def _clamp_canceled_period_end(
@@ -1207,64 +1314,75 @@ def handle_software_stripe_event(
         sub_id = _extract_invoice_subscription_id(obj)
         if not sub_id:
             return False
-        lic = db.execute(
-            select(SoftwareLicense)
-            .where(SoftwareLicense.stripe_subscription_id == sub_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
+        lic_id = db.execute(
+            select(SoftwareLicense.id).where(
+                SoftwareLicense.stripe_subscription_id == sub_id
+            )
         ).scalar_one_or_none()
-        if lic is None:
+        if lic_id is None:
             return False
-        if lic.status == "revoked":
-            log.info(
-                "Ignoring %s for revoked software license %s (sub %s)",
-                event_type,
-                mask_license_key(lic.license_key),
-                sub_id,
-            )
-            return True
-        if event_type == "invoice.paid":
-            if lic.status != "revoked":
-                lic.status = "active"
-            period_ts = None
-            lines = ((obj.get("lines") or {}).get("data") or [])
-            if lines and isinstance(lines[0], dict):
-                period_ts = (lines[0].get("period") or {}).get("end")
-            if isinstance(period_ts, (int, float)) and period_ts > 0:
-                lic.current_period_end = datetime.fromtimestamp(float(period_ts), tz=timezone.utc)
+        notify_failed_payload: Optional[dict[str, str]] = None
+        with lock_license_row(db, lic_id) as lic:
+            if lic is None:
+                return False
+            if lic.status == "revoked":
+                log.info(
+                    "Ignoring %s for revoked software license %s (sub %s)",
+                    event_type,
+                    mask_license_key(lic.license_key),
+                    sub_id,
+                )
+                return True
+            if event_type == "invoice.paid":
+                if lic.status != "revoked":
+                    lic.status = "active"
+                period_ts = None
+                lines = ((obj.get("lines") or {}).get("data") or [])
+                if lines and isinstance(lines[0], dict):
+                    period_ts = (lines[0].get("period") or {}).get("end")
+                if isinstance(period_ts, (int, float)) and period_ts > 0:
+                    lic.current_period_end = datetime.fromtimestamp(float(period_ts), tz=timezone.utc)
+                else:
+                    lic.current_period_end = _plan_period_fallback(lic.plan, datetime.now(timezone.utc))
+                pi = _extract_invoice_payment_intent(obj)
+                if pi:
+                    lic.stripe_payment_intent_id = pi
+                _record_software_payment(
+                    db,
+                    lic,
+                    payment_intent_id=pi,
+                    charge_id=_extract_invoice_charge_id(obj),
+                    invoice_id=str(obj.get("id") or "").strip(),
+                    subscription_id=sub_id,
+                    customer_id=lic.stripe_customer_id,
+                )
+                db.commit()
             else:
-                lic.current_period_end = _plan_period_fallback(lic.plan, datetime.now(timezone.utc))
-            pi = _extract_invoice_payment_intent(obj)
-            if pi:
-                lic.stripe_payment_intent_id = pi
-            _record_software_payment(
-                db,
-                lic,
-                payment_intent_id=pi,
-                charge_id=_extract_invoice_charge_id(obj),
-                invoice_id=str(obj.get("id") or "").strip(),
-                subscription_id=sub_id,
-                customer_id=lic.stripe_customer_id,
-            )
-            db.commit()
-        else:
-            if lic.status != "revoked":
-                lic.status = "past_due"
-            db.commit()
-            plan_info = PLAN_CATALOG.get(lic.plan, {"label": lic.plan})
+                if lic.status != "revoked":
+                    lic.status = "past_due"
+                db.commit()
+                plan_info = PLAN_CATALOG.get(lic.plan, {"label": lic.plan})
+                notify_failed_payload = {
+                    "to": lic.email,
+                    "full_name": lic.full_name,
+                    "plan_label": plan_info["label"],
+                    "license_key": lic.license_key,
+                    "product": lic.product,
+                }
+        if notify_failed_payload is not None:
             send_email(
-                to=lic.email,
+                to=notify_failed_payload["to"],
                 subject="Action needed: Pro3DWorks renewal payment failed",
                 html=software_payment_failed_html(
-                    full_name=lic.full_name,
+                    full_name=notify_failed_payload["full_name"],
                     product_name="Pro3DWorks",
-                    plan_label=plan_info["label"],
-                    license_key=lic.license_key,
+                    plan_label=notify_failed_payload["plan_label"],
+                    license_key=notify_failed_payload["license_key"],
                     portal_url=f"{settings.SITE_URL}/products/pro3dworks#manage-license",
                 ),
                 db=db,
                 scope_kind="software",
-                scope_code=lic.product,
+                scope_code=notify_failed_payload["product"],
                 audience="buyer",
                 template="software_payment_failed",
             )
@@ -1274,55 +1392,62 @@ def handle_software_stripe_event(
         sub_id = str(obj.get("id") or "").strip()
         if not sub_id:
             return False
-        lic = db.execute(
-            select(SoftwareLicense)
-            .where(SoftwareLicense.stripe_subscription_id == sub_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        ).scalar_one_or_none()
-        if lic is None:
-            return False
-        if lic.status == "revoked":
-            log.info(
-                "Ignoring %s for revoked software license %s (sub %s)",
-                event_type,
-                mask_license_key(lic.license_key),
-                sub_id,
+        lic_id = db.execute(
+            select(SoftwareLicense.id).where(
+                SoftwareLicense.stripe_subscription_id == sub_id
             )
-            return True
-        if event_type == "customer.subscription.deleted":
-            if lic.status != "revoked":
-                lic.status = "canceled"
-                _clamp_canceled_period_end(lic, obj)
-        else:
-            st = str(obj.get("status") or "").lower()
-            if lic.status != "revoked":
-                if st in ("active", "trialing"):
-                    lic.status = "active"
-                elif st in ("past_due", "unpaid", "incomplete"):
-                    lic.status = "past_due"
-                elif st in ("canceled", "incomplete_expired"):
+        ).scalar_one_or_none()
+        if lic_id is None:
+            return False
+        with lock_license_row(db, lic_id) as lic:
+            if lic is None:
+                return False
+            if lic.status == "revoked":
+                log.info(
+                    "Ignoring %s for revoked software license %s (sub %s)",
+                    event_type,
+                    mask_license_key(lic.license_key),
+                    sub_id,
+                )
+                return True
+            if event_type == "customer.subscription.deleted":
+                if lic.status != "revoked":
                     lic.status = "canceled"
-            period_end = _extract_sub_period_end(obj)
-            if period_end is not None:
-                lic.current_period_end = period_end
-            if lic.status == "canceled":
-                _clamp_canceled_period_end(lic, obj)
-            items = ((obj.get("items") or {}).get("data") or [])
-            if items and isinstance(items[0], dict):
-                price_id = str(((items[0].get("price") or {}).get("id")) or "").strip()
-                mapped_plan = plan_from_stripe_price_id(price_id)
-                if mapped_plan and mapped_plan in PLAN_CATALOG:
-                    lic.plan = mapped_plan
-                    lic.max_seats = int(PLAN_CATALOG[mapped_plan]["max_seats"])
-                    lic.allow_offline_file = bool(PLAN_CATALOG[mapped_plan]["allow_offline_file"])
-            _reconcile_excess_seats(db, lic)
-        db.commit()
+                    _clamp_canceled_period_end(lic, obj)
+            else:
+                st = str(obj.get("status") or "").lower()
+                if lic.status != "revoked":
+                    if st in ("active", "trialing"):
+                        lic.status = "active"
+                    elif st in ("past_due", "unpaid", "incomplete"):
+                        lic.status = "past_due"
+                    elif st in ("canceled", "incomplete_expired"):
+                        lic.status = "canceled"
+                period_end = _extract_sub_period_end(obj)
+                if period_end is not None:
+                    lic.current_period_end = period_end
+                if lic.status == "canceled":
+                    _clamp_canceled_period_end(lic, obj)
+                items = ((obj.get("items") or {}).get("data") or [])
+                if items and isinstance(items[0], dict):
+                    price_id = str(((items[0].get("price") or {}).get("id")) or "").strip()
+                    mapped_plan = plan_from_stripe_price_id(price_id)
+                    if mapped_plan and mapped_plan in PLAN_CATALOG:
+                        lic.plan = mapped_plan
+                        lic.max_seats = int(PLAN_CATALOG[mapped_plan]["max_seats"])
+                        lic.allow_offline_file = bool(PLAN_CATALOG[mapped_plan]["allow_offline_file"])
+                _reconcile_excess_seats(db, lic)
+            db.commit()
         return True
 
     if event_type in ("charge.refunded", "charge.dispute.created"):
         if event_type == "charge.refunded":
-            partial = obj.get("refunded") is False and int(obj.get("amount_refunded") or 0) < int(obj.get("amount") or 0)
+            amount = int(obj.get("amount") or 0)
+            amount_refunded = int(obj.get("amount_refunded") or 0)
+            partial = (
+                (obj.get("refunded") is False and (amount <= 0 or amount_refunded < amount))
+                or (amount > 0 and 0 < amount_refunded < amount)
+            )
             if partial:
                 return False
 
@@ -1359,9 +1484,14 @@ def handle_software_stripe_event(
         if not pi and not charge_id and not invoice_id and not sub_id and not customer_id:
             return False
 
+        if _is_non_software_metadata(db, obj, charge_obj, inv_obj):
+            return False
+
         lic = _find_license_by_payment_history(
             db, pi=pi, charge_id=charge_id, invoice_id=invoice_id, sub_id=sub_id
         )
+        fetched_charge: Optional[dict[str, Any]] = None
+        fetched_inv: Optional[dict[str, Any]] = None
         non_software = _is_non_software_pi(db, pi)
         if lic is None and not non_software:
             if charge_id and (not pi or not invoice_id or not sub_id):
@@ -1382,12 +1512,30 @@ def handle_software_stripe_event(
                     sub_id = sub_id or _extract_invoice_subscription_id(fetched_inv)
                     pi = pi or _extract_invoice_payment_intent(fetched_inv)
                     customer_id = customer_id or str(fetched_inv.get("customer") or "").strip()
+            if _is_non_software_metadata(db, obj, charge_obj, inv_obj, fetched_charge, fetched_inv):
+                return False
             lic = _find_license_by_payment_history(
                 db, pi=pi, charge_id=charge_id, invoice_id=invoice_id, sub_id=sub_id
             )
             non_software = _is_non_software_pi(db, pi)
 
-        if lic is None and customer_id and not non_software:
+        if non_software:
+            return False
+
+        if lic is None and customer_id:
+            from .consult_models import ConsultBooking  # noqa: PLC0415
+
+            has_consult_customer = (
+                db.execute(
+                    select(ConsultBooking.id).where(
+                        ConsultBooking.stripe_customer_id == customer_id
+                    )
+                ).first()
+                is not None
+            )
+            if has_consult_customer:
+                return False
+
             active_candidates = db.execute(
                 select(SoftwareLicense)
                 .where(
@@ -1395,11 +1543,25 @@ def handle_software_stripe_event(
                     SoftwareLicense.status != "revoked",
                 )
                 .order_by(SoftwareLicense.created_at.desc(), SoftwareLicense.id.desc())
-                .with_for_update()
-                .execution_options(populate_existing=True)
             ).scalars().all()
             if len(active_candidates) == 1:
-                lic = active_candidates[0]
+                cand = active_candidates[0]
+                if sub_id and cand.stripe_subscription_id != sub_id:
+                    return False
+                if invoice_id and cand.plan == "perpetual":
+                    return False
+                with lock_license_row(db, cand.id) as locked_cand:
+                    if locked_cand is None:
+                        return False
+                    if locked_cand.status != "revoked":
+                        locked_cand.status = "revoked"
+                        db.commit()
+                        log.info(
+                            "Revoked software license %s (%s)",
+                            mask_license_key(locked_cand.license_key),
+                            event_type,
+                        )
+                    return True
             elif len(active_candidates) > 1:
                 log.warning(
                     "Ambiguous %s for Stripe customer %s (%d active software licenses; skipping automatic revocation)",
@@ -1410,14 +1572,17 @@ def handle_software_stripe_event(
                 return False
         if lic is None:
             return False
-        if lic.status != "revoked":
-            lic.status = "revoked"
-            db.commit()
-            log.info(
-                "Revoked software license %s (%s)",
-                mask_license_key(lic.license_key),
-                event_type,
-            )
+        with lock_license_row(db, lic.id) as locked_lic:
+            if locked_lic is None:
+                return False
+            if locked_lic.status != "revoked":
+                locked_lic.status = "revoked"
+                db.commit()
+                log.info(
+                    "Revoked software license %s (%s)",
+                    mask_license_key(locked_lic.license_key),
+                    event_type,
+                )
         return True
 
     return False

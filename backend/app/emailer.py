@@ -94,7 +94,7 @@ def _log_email(
                 scope_code=scope_code,
                 audience=audience,
                 template=template,
-                subject=subject[:500],
+                subject=_redact(subject)[:500],
                 recipient=recipient,
                 ok=ok,
                 provider_id=provider_id[:64],
@@ -106,7 +106,7 @@ def _log_email(
                 body_text=_redact(text or ""),
                 attachments=names[:1000],
                 copy_source="sent" if (html or text) else "",
-                error=(error or "")[:500],
+                error=_redact(error or "")[:500],
             )
         )
         db.commit()
@@ -532,6 +532,8 @@ def _shell(eyebrow: str, heading: str, body_html: str, *, width: int = 560) -> s
     because four near-identical wrappers had drifted, and a fix to one of them
     would not have reached the others.
     """
+    safe_eyebrow = escape_html(eyebrow)
+    safe_heading = escape_html(heading)
     return f"""\
 <!doctype html>
 <html lang="en">
@@ -540,7 +542,7 @@ def _shell(eyebrow: str, heading: str, body_html: str, *, width: int = 560) -> s
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
 <meta name="supported-color-schemes" content="light">
-<title>{heading}</title>
+<title>{safe_heading}</title>
 </head>
 <body style="margin:0;padding:0;background-color:{PAGE_BG};">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{PAGE_BG}" style="background-color:{PAGE_BG};margin:0;padding:0;width:100%;">
@@ -550,12 +552,12 @@ def _shell(eyebrow: str, heading: str, body_html: str, *, width: int = 560) -> s
         <tr>
           <td bgcolor="{BAND_BG}" style="background-color:{BAND_BG};padding:18px 28px;border-radius:12px 12px 0 0;">
             <div style="font-family:{FONT};font-size:15px;font-weight:700;line-height:1.2;color:{BAND_TEXT};">ProReadyEngineer</div>
-            <div style="font-family:{FONT};font-size:11px;font-weight:600;line-height:1.4;letter-spacing:0.16em;text-transform:uppercase;color:{EYEBROW};padding-top:5px;">{eyebrow}</div>
+            <div style="font-family:{FONT};font-size:11px;font-weight:600;line-height:1.4;letter-spacing:0.16em;text-transform:uppercase;color:{EYEBROW};padding-top:5px;">{safe_eyebrow}</div>
           </td>
         </tr>
         <tr>
           <td style="padding:28px;">
-            <h1 style="margin:0 0 18px;font-family:{FONT};font-size:22px;font-weight:700;line-height:1.3;color:{HEADING};">{heading}</h1>
+            <h1 style="margin:0 0 18px;font-family:{FONT};font-size:22px;font-weight:700;line-height:1.3;color:{HEADING};">{safe_heading}</h1>
 {body_html}
             {_p(f'Questions? Reply to this email or write to {_link("mailto:" + SUPPORT_EMAIL, SUPPORT_EMAIL)}.', size=13, color=MUTED, margin="24px 0 0")}
           </td>
@@ -593,7 +595,7 @@ def applicant_confirmation_html(
         "we'll move you to the waitlist and refund any overlap."
     )
     heading = (
-        f"Thanks, {escape_html(full_name)}. Your seat is pending"
+        f"Thanks, {full_name}. Your seat is pending"
         if full_name
         else "Your seat is pending"
     )
@@ -879,7 +881,7 @@ def course_offer_html(
         color=MUTED,
         margin="0",
     )
-    return _shell("Private offer", f"Your price for {escape_html(course_title)}", body)
+    return _shell("Private offer", f"Your price for {course_title}", body)
 
 
 def payment_receipt_html(
@@ -1058,7 +1060,8 @@ def examined_tier_invitation_html(
     tier after their Certificate of Completion was issued (their completion
     email could only offer to request it): the examination is open now, with
     the same facts and the same button as the completion email."""
-    name = escape_html(first_name(full_name))
+    name_raw = first_name(full_name)
+    name = escape_html(name_raw)
     body = _p(f"Dear {name}," if name else "Dear learner,")
     body += _p(
         f"When you completed <strong>{course_title}</strong>, I mentioned the second "
@@ -1117,7 +1120,8 @@ def certificate_issued_html(
       {bookable, price_display, exam_item_count, exam_threshold_pct,
        exam_max_attempts, interview_minutes, booking_url, request_mailto}
     """
-    name = escape_html(first_name(full_name))
+    name_raw = first_name(full_name)
+    name = escape_html(name_raw)
     greeting = f"Dear {name}," if name else "Dear learner,"
     title = _TIER_TITLES.get(tier, "Certificate")
     body = _p(greeting)
@@ -1240,7 +1244,7 @@ def certificate_issued_html(
         f"{instructor_title}",
         margin="26px 0 0",
     )
-    heading = f"Congratulations, {name}" if name else "Congratulations"
+    heading = f"Congratulations, {name_raw}" if name_raw else "Congratulations"
     return _shell(title, heading, body)
 
 
@@ -1350,7 +1354,7 @@ def request_declined_html(full_name: str, course_title: str, what: str, note: st
     if note:
         body += _p(f"From the instructor: <em>{escape_html(note)}</em>")
     body += _p("If you think something was missed, reply to this email and say what happened.")
-    return _shell("Learner request", f"About your request for {escape_html(what)}", body)
+    return _shell("Learner request", f"About your request for {what}", body)
 
 
 def _booking_sentence(offer: dict) -> str:
@@ -1674,7 +1678,7 @@ def advanced_exam_not_passed_html(
             "Both attempts are used. Reply to this email if you would like to discuss "
             "the next step with your instructor."
         )
-    return _shell("Written examination result", f"{score:g}% on {escape_html(course_title)}", body)
+    return _shell("Written examination result", f"{score:g}% on {course_title}", body)
 
 
 def advanced_exam_not_passed_admin_html(
@@ -1751,7 +1755,7 @@ def exam_paper_open_reminder_html(
         "page and receive it by email; until then, nothing has been handed in."
     )
     body += _cta_button("Continue the examination", exam_url)
-    return _shell("Not handed in yet", f"Your {escape_html(course_title)} written examination", body)
+    return _shell("Not handed in yet", f"Your {course_title} written examination", body)
 
 
 def advanced_booked_admin_html(
@@ -1933,7 +1937,7 @@ def delivery_canary_html(day: str) -> str:
         "If a provider ever refuses it, you get an &ldquo;Email problem&rdquo; alert "
         "within minutes.", size=14,
     )
-    return _shell("Daily email check", f"Email check for {escape_html(day)}", body)
+    return _shell("Daily email check", f"Email check for {day}", body)
 
 
 def email_setup_problem_html(failures: "list[tuple[str, str, str]]") -> str:
@@ -2464,7 +2468,7 @@ def consult_owner_update_html(
         body += _cta_button("Open the booking", e(admin_url))
     if extra_link:
         body += _cta_button(e(extra_link[0]), e(extra_link[1]))
-    return _shell("Consulting", e(headline), body)
+    return _shell("Consulting", headline, body)
 
 
 # -- Consulting: what follows a confirmed booking (app/consult_auto.py) --------
@@ -2520,7 +2524,7 @@ def consult_reminder_html(
     )
     return _shell(
         "Consulting call reminder",
-        f"Your call starts {e(in_words)}" if soon else f"Your call is {e(in_words)}",
+        f"Your call starts {in_words}" if soon else f"Your call is {in_words}",
         body,
     )
 
