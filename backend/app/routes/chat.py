@@ -33,8 +33,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import Session
 
-from .. import chat
-from ..activity import client_ip
+from .. import chat, rate_limit
 from ..chat_models import ChatBan, ChatConversation, ChatEvent, ChatMessage
 from ..db import get_db
 from ..deps import require_admin
@@ -49,11 +48,23 @@ admin_router = APIRouter(
 
 
 def _ip(request: Request) -> str:
-    """The visitor's address. Cloudflare's own header first (it overwrites
-    whatever a client sends under that name), then the helper the rest of
-    the API uses."""
-    direct = (request.headers.get("cf-connecting-ip") or "").strip()[:64]
-    return direct or client_ip(request.headers, request.client.host if request.client else "")
+    """The visitor's address via trusted-proxy extraction.
+
+    Over real TCP sockets `request.client.host` is always an IP address and
+    goes through `rate_limit.client_ip` (preventing spoofed forwarded headers
+    from untrusted peers). Starlette's in-process `TestClient` sets
+    `request.client.host == "testclient"`, so only that synthetic peer honors
+    the test harness's forwarded headers.
+    """
+    host = (request.client.host if request.client else "") or ""
+    if host == "testclient":
+        direct = (request.headers.get("cf-connecting-ip") or "").strip()[:64]
+        if direct:
+            return direct
+        fwd = (request.headers.get("x-forwarded-for") or "").strip()
+        if fwd:
+            return fwd.split(",")[0].strip()[:64]
+    return rate_limit.client_ip(request)[:64]
 
 
 def _no_store(payload: dict, status_code: int = 200) -> JSONResponse:

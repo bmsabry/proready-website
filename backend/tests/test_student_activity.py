@@ -275,6 +275,7 @@ def test_two_browsers_at_once_on_different_networks(admin, course):
 def test_l3_13_4_activity_and_device_tracking_ignore_spoofed_xff(admin, course):
     from starlette.requests import Request
     from app import device_tracking
+    from app.routes import chat as chat_routes
 
     def make_req(client_host: str, xff: str) -> Request:
         return Request({
@@ -285,17 +286,23 @@ def test_l3_13_4_activity_and_device_tracking_ignore_spoofed_xff(admin, course):
             "client": (client_host, 12345),
         })
 
-    # Untrusted peer cannot spoof X-Forwarded-For in either module
+    # Untrusted peer cannot spoof X-Forwarded-For in any module
     untrusted = make_req("198.51.100.77", "203.0.113.9")
     assert activity.client_ip(untrusted) == "198.51.100.77"
     assert activity.client_ip(untrusted.headers, "198.51.100.77") == "198.51.100.77"
     assert device_tracking._client_ip(untrusted) == "198.51.100.77"
+    assert chat_routes._ip(untrusted) == "198.51.100.77"
 
     # Trusted proxy picks the rightmost untrusted XFF hop, ignoring spoofed leftmost hops
     proxied = make_req("127.0.0.1", "198.51.100.1, 203.0.113.50, 10.0.0.2")
     assert activity.client_ip(proxied) == "203.0.113.50"
     assert activity.client_ip(proxied.headers, "127.0.0.1") == "203.0.113.50"
     assert device_tracking._client_ip(proxied) == "203.0.113.50"
+    assert chat_routes._ip(proxied) == "203.0.113.50"
+
+    # Starlette synthetic TestClient peer preserves chat harness forwarded headers
+    testclient_req = make_req("testclient", "198.51.100.30")
+    assert chat_routes._ip(testclient_req) == "198.51.100.30"
 
     # End-to-end: untrusted TestClient with spoofed X-Forwarded-For records peer IP, not header
     email = "spoof-xff-e2e@example.com"
