@@ -143,8 +143,9 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
         "allow_offline_file": True,
         "price_setting": "STRIPE_PRICE_P3DW_PERPETUAL",
         "description": (
-            "Permanent offline license for Pro3DWorks v3.x (zero recurring fees to keep "
-            "running forever) + 12 months of updates included, up to 3 workstations."
+            "Own Pro3DWorks v3.x permanently (+ 12 months of updates, up to 3 workstations). "
+            "Online-activated keys re-validate every 30 days (+7-day grace); request a signed "
+            ".p3dwlic file for permanent air-gapped workstations with zero internet."
         ),
     },
 }
@@ -391,6 +392,8 @@ def issue_license_token(
                 if exp_ts is not None
                 else now_ts + 30 * 86400
             )
+            if grace_ts is not None:
+                grace_ts = min(grace_ts, recheck_ts + 7 * 86400)
     elif online_perpetual and effective_machine_id != "*" and lic.status == "active":
         recheck_ts = now_ts + 30 * 86400
         grace_ts = recheck_ts + 7 * 86400
@@ -1325,17 +1328,17 @@ def handle_software_stripe_event(
         with lock_license_row(db, lic_id) as lic:
             if lic is None:
                 return False
-            if lic.status == "revoked":
+            if lic.status in ("revoked", "canceled"):
                 log.info(
-                    "Ignoring %s for revoked software license %s (sub %s)",
+                    "Ignoring %s for %s software license %s (sub %s)",
                     event_type,
+                    lic.status,
                     mask_license_key(lic.license_key),
                     sub_id,
                 )
                 return True
             if event_type == "invoice.paid":
-                if lic.status != "revoked":
-                    lic.status = "active"
+                lic.status = "active"
                 period_ts = None
                 lines = ((obj.get("lines") or {}).get("data") or [])
                 if lines and isinstance(lines[0], dict):
@@ -1358,8 +1361,7 @@ def handle_software_stripe_event(
                 )
                 db.commit()
             else:
-                if lic.status != "revoked":
-                    lic.status = "past_due"
+                lic.status = "past_due"
                 db.commit()
                 plan_info = PLAN_CATALOG.get(lic.plan, {"label": lic.plan})
                 notify_failed_payload = {

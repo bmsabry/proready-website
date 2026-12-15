@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 import tempfile
 
+import pytest
+
 _DB_FD, _DB_PATH = tempfile.mkstemp(suffix=".db")
 os.close(_DB_FD)
 
@@ -115,3 +117,12 @@ def _load_test_gt05_bank() -> None:
 
 
 _load_test_gt05_bank()
+
+
+@pytest.fixture(autouse=True)
+def _reset_login_rate_limits():
+    from app.rate_limit import reset_login_rate_limits
+
+    reset_login_rate_limits()
+    yield
+    reset_login_rate_limits()

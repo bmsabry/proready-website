@@ -25,7 +25,7 @@ const REGISTRY_TTL_SECONDS = 300;
 // wait on that. The aborted request still wakes the server for the retry.
 const REGISTRY_TIMEOUT_MS = 6000;
 
-const PRO3DWORKS_VERSION = '3.2.11';
+const PRO3DWORKS_VERSION = '3.2.12';
 
 // Safety net for API downtime. Registry entries win whenever it's reachable.
 const STATIC_ASSET_PATHS = {
@@ -102,8 +102,11 @@ export async function onRequestGet(context) {
   } catch (e) {
     assetPath = null; // registry unreachable — fall through to the static map
   }
-  if (!assetPath && STATIC_ASSET_PATHS[slug]) {
-    assetPath = STATIC_ASSET_PATHS[slug];
+  const staticPath = Object.hasOwn(STATIC_ASSET_PATHS, slug)
+    ? STATIC_ASSET_PATHS[slug]
+    : null;
+  if (!assetPath && staticPath) {
+    assetPath = staticPath;
     fromStatic = true;
   }
   if (!assetPath) return new Response('Not found', { status: 404 });
@@ -118,7 +121,7 @@ export async function onRequestGet(context) {
 
   const isCompiledStaticExternal =
     fromStatic &&
-    assetPath === STATIC_ASSET_PATHS[slug] &&
+    assetPath === staticPath &&
     assetUrl.protocol === 'https:' &&
     assetUrl.origin === 'https://github.com' &&
     assetUrl.pathname.startsWith('/bmsabry/Pro3DWorks/');

@@ -2036,7 +2036,7 @@ def test_spoofed_header_rate_limits_and_secondary_buckets(client, monkeypatch):
 
 
 def test_l3_11_1_shop_online_tokens_include_bounded_recheck_after(client):
-    # 1. shop_yearly -> recheck_after = iat + 30d (since exp is ~366d out), grace_until > exp
+    # 1. shop_yearly -> recheck_after = iat + 30d (since exp is ~366d out), grace_until = recheck_after + 7d
     r_yr = client.post(
         "/api/admin/software/licenses/comp",
         headers=ADMIN,
@@ -2059,8 +2059,8 @@ def test_l3_11_1_shop_online_tokens_include_bounded_recheck_after(client):
     yr_claims = verify_envelope(r_act_yr.json()["token"])
     assert yr_claims is not None
     assert yr_claims["exp"] is not None
-    assert yr_claims["grace_until"] > yr_claims["exp"]
     assert yr_claims["recheck_after"] == yr_claims["iat"] + 30 * 86400
+    assert yr_claims["grace_until"] == yr_claims["recheck_after"] + 7 * 86400
 
     r_ref_yr = client.post(
         "/api/software/license/refresh",
@@ -2070,8 +2070,9 @@ def test_l3_11_1_shop_online_tokens_include_bounded_recheck_after(client):
     yr_ref_claims = verify_envelope(r_ref_yr.json()["token"])
     assert yr_ref_claims is not None
     assert yr_ref_claims["recheck_after"] == yr_ref_claims["iat"] + 30 * 86400
+    assert yr_ref_claims["grace_until"] == yr_ref_claims["recheck_after"] + 7 * 86400
 
-    # Admin offline export for shop_yearly must NOT include recheck_after
+    # Admin offline export for shop_yearly must NOT include recheck_after and keeps exp + 14d grace
     r_off_yr = client.get(
         f"/api/admin/software/licenses/{yr_id}/offline-token?machine_id=mach-shop-airgap-1",
         headers=ADMIN,
@@ -2080,6 +2081,7 @@ def test_l3_11_1_shop_online_tokens_include_bounded_recheck_after(client):
     off_yr_claims = verify_envelope(r_off_yr.json()["token"])
     assert off_yr_claims is not None
     assert "recheck_after" not in off_yr_claims
+    assert off_yr_claims["grace_until"] == off_yr_claims["exp"] + 14 * 86400
 
     # 2. shop_monthly with exp < iat + 30d -> recheck_after is clamped to exp
     r_mo = client.post(
@@ -2254,3 +2256,101 @@ def test_l3_11_2_non_software_pi_metadata_booking_and_partial_refund_safety(clie
         assert lic.status == "revoked"
     finally:
         db.close()
+
+
+def test_l3_12_5_out_of_order_webhooks_and_deactivate_lock(client, monkeypatch):
+    from app import software_licensing as sl
+    from app.models import EmailLog
+    from app.routes import software_billing as sb
+
+    r_comp = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={"product": "pro3dworks", "plan": "pro_monthly", "email": "ooo-hook@shop.com"},
+    )
+    assert r_comp.status_code == 201
+    lic_id = r_comp.json()["id"]
+    lic_key = r_comp.json()["license_key"]
+
+    r_act = client.post(
+        "/api/software/license/activate",
+        json={"product": "pro3dworks", "license_key": lic_key, "machine_id": "mach-ooo-1"},
+    )
+    assert r_act.status_code == 200
+
+    db = SessionLocal()
+    try:
+        lic = db.get(SoftwareLicense, lic_id)
+        assert lic is not None
+        lic.stripe_subscription_id = "sub_ooo_1"
+        db.commit()
+
+        # Subscription deleted first -> status becomes canceled and period_end is clamped
+        assert sl.handle_software_stripe_event(
+            db,
+            "customer.subscription.deleted",
+            {"id": "sub_ooo_1", "ended_at": int(datetime.now(timezone.utc).timestamp())},
+        )
+        db.refresh(lic)
+        assert lic.status == "canceled"
+        canceled_period_end = lic.current_period_end
+
+        email_count_before = (
+            db.query(EmailLog)
+            .filter(EmailLog.recipient == "ooo-hook@shop.com", EmailLog.template == "software_payment_failed")
+            .count()
+        )
+
+        # Late out-of-order invoice.payment_failed must NOT flip canceled -> past_due or email buyer
+        assert sl.handle_software_stripe_event(
+            db,
+            "invoice.payment_failed",
+            {"id": "in_ooo_fail", "subscription": "sub_ooo_1"},
+        )
+        db.refresh(lic)
+        assert lic.status == "canceled"
+        assert lic.current_period_end == canceled_period_end
+        email_count_after = (
+            db.query(EmailLog)
+            .filter(EmailLog.recipient == "ooo-hook@shop.com", EmailLog.template == "software_payment_failed")
+            .count()
+        )
+        assert email_count_after == email_count_before
+
+        # Late out-of-order invoice.paid must NOT flip canceled -> active or extend period_end
+        future_end = int((datetime.now(timezone.utc) + timedelta(days=90)).timestamp())
+        assert sl.handle_software_stripe_event(
+            db,
+            "invoice.paid",
+            {
+                "id": "in_ooo_paid",
+                "subscription": "sub_ooo_1",
+                "lines": {"data": [{"period": {"end": future_end}}]},
+            },
+        )
+        db.refresh(lic)
+        assert lic.status == "canceled"
+        assert lic.current_period_end == canceled_period_end
+    finally:
+        db.close()
+
+    # deactivate_license must serialize via lock_license_row
+    lock_calls: list[int] = []
+    orig_lock = sb.lock_license_row
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def spy_lock(db_arg, lid):
+        lock_calls.append(lid)
+        with orig_lock(db_arg, lid) as row:
+            yield row
+
+    monkeypatch.setattr(sb, "lock_license_row", spy_lock)
+    r_deact = client.post(
+        "/api/software/license/deactivate",
+        json={"product": "pro3dworks", "license_key": lic_key, "machine_id": "mach-ooo-1"},
+    )
+    assert r_deact.status_code == 200
+    assert r_deact.json() == {"ok": True, "released": True}
+    assert lock_calls == [lic_id]

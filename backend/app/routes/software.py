@@ -60,6 +60,8 @@ def _validate_asset_path(value: Optional[str]) -> Optional[str]:
             raise ValueError("asset_path contains invalid characters.")
         if cand.startswith("//") or not cand.startswith("/"):
             raise ValueError("asset_path must be a same-origin path starting with '/'.")
+        if not cand.startswith("/downloads/"):
+            raise ValueError("asset_path must start with '/downloads/'.")
         parsed = urlparse(cand)
         if parsed.scheme or parsed.netloc:
             raise ValueError("asset_path must not specify a URL scheme or host.")

@@ -1,0 +1,176 @@
+"""Shared sliding-window rate limiting and trusted-proxy client IP extraction."""
+from __future__ import annotations
+
+import ipaddress
+import threading
+import time
+from collections import deque
+from typing import Optional
+
+from fastapi import HTTPException, Request, status
+
+from .config import get_settings
+
+
+class _Window:
+    """At most `limit` hits per `seconds` for one key."""
+
+    def __init__(self, limit: int, seconds: int):
+        self.limit, self.seconds = limit, seconds
+        self._hits: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            if len(self._hits) > 5000:
+                for k in [
+                    k for k, q in self._hits.items() if not q or q[-1] <= now - self.seconds
+                ]:
+                    del self._hits[k]
+            q = self._hits.setdefault(key, deque())
+            while q and q[0] <= now - self.seconds:
+                q.popleft()
+            if len(q) >= self.limit:
+                return False
+            q.append(now)
+            return True
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+
+
+def _address(text: str) -> str:
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end == -1:
+            return ""
+        rest = raw[end + 1 :]
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return ""
+        raw = raw[1:end]
+    elif raw.count(":") == 1 and "." in raw:
+        host, port = raw.rsplit(":", 1)
+        if port.isdigit():
+            raw = host
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return ""
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return str(addr)
+
+
+_DEFAULT_TRUSTED_PROXY_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _is_internal_proxy(ip_str: str) -> bool:
+    if not ip_str:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return any(addr in net for net in _DEFAULT_TRUSTED_PROXY_NETS)
+
+
+def _matches_trusted_proxy_cidrs(ip_str: str, settings: object) -> bool:
+    if not ip_str or _is_internal_proxy(ip_str):
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    raw_cidrs = str(getattr(settings, "TRUSTED_PROXY_CIDRS", "") or "")
+    for entry in raw_cidrs.split(","):
+        cidr = entry.strip()
+        if not cidr:
+            continue
+        try:
+            if addr in ipaddress.ip_network(cidr, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _is_trusted_proxy(ip_str: str, settings: object) -> bool:
+    return _is_internal_proxy(ip_str) or _matches_trusted_proxy_cidrs(ip_str, settings)
+
+
+def client_ip(request: Request) -> str:
+    settings = get_settings()
+    peer_raw = (request.client.host if request.client else "") or ""
+    peer_ip = _address(peer_raw)
+    if not _is_trusted_proxy(peer_ip, settings):
+        return peer_ip or peer_raw.strip() or "unknown"
+
+    xff_headers = request.headers.getlist("x-forwarded-for")
+    xff = ",".join(xff_headers) if xff_headers else ""
+    if getattr(settings, "TRUST_CF_CONNECTING_IP", False):
+        edge_hop = ""
+        if xff:
+            for raw_hop in reversed(xff.split(",")):
+                hop = _address(raw_hop)
+                if hop and not _is_internal_proxy(hop):
+                    edge_hop = hop
+                    break
+        if not edge_hop:
+            edge_hop = peer_ip
+        if _matches_trusted_proxy_cidrs(edge_hop, settings):
+            cf_ip = _address(request.headers.get("cf-connecting-ip") or "")
+            if cf_ip:
+                return cf_ip
+
+    if xff:
+        for raw_hop in reversed(xff.split(",")):
+            hop = _address(raw_hop)
+            if hop and not _is_trusted_proxy(hop, settings):
+                return hop
+    return peer_ip
+
+
+LOGIN_IP_LIMITER = _Window(20, 900)
+LOGIN_EMAIL_LIMITER = _Window(8, 900)
+
+
+def enforce_login_rate_limit(request: Optional[Request], email: str) -> None:
+    """Enforce per-IP and per-email login rate limits before password verification."""
+    if request is not None:
+        if not LOGIN_IP_LIMITER.allow(client_ip(request)):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many login attempts in a short time. Please wait a few minutes and try again.",
+                headers={"Retry-After": str(LOGIN_IP_LIMITER.seconds)},
+            )
+    clean_email = (email or "").strip().lower()
+    if clean_email and not LOGIN_EMAIL_LIMITER.allow(clean_email):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts for this account. Please wait a few minutes and try again.",
+            headers={"Retry-After": str(LOGIN_EMAIL_LIMITER.seconds)},
+        )
+
+
+def reset_login_rate_limits() -> None:
+    """Clear all in-memory login rate-limit windows (used by tests)."""
+    LOGIN_IP_LIMITER.reset()
+    LOGIN_EMAIL_LIMITER.reset()

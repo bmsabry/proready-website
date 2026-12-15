@@ -48,6 +48,7 @@ from .. import activity
 from ..config import get_settings
 from ..db import get_db, release_connection
 from ..models import Learner, ModuleState
+from ..rate_limit import enforce_login_rate_limit
 
 log = logging.getLogger(__name__)
 
@@ -362,6 +363,7 @@ def signup(body: SignupRequest, db: Session = Depends(get_db)) -> TokenResponse:
 
 @auth_router.post("/login", response_model=TokenResponse)
 def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)) -> TokenResponse:
+    enforce_login_rate_limit(request, body.email)
     learner = db.execute(
         select(Learner).where(Learner.email == body.email.lower().strip())
     ).scalar_one_or_none()

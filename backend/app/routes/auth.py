@@ -17,10 +17,11 @@ import logging
 import secrets as _secrets
 
 import bcrypt
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from ..config import get_settings
 from ..deps import SESSION_COOKIE_NAME, make_session_token, require_admin
+from ..rate_limit import enforce_login_rate_limit
 from ..schemas import LoginIn, MeOut, OkOut
 
 log = logging.getLogger(__name__)
@@ -52,7 +53,8 @@ def _set_session_cookie(response: Response, email: str) -> None:
 
 
 @router.post("/login", response_model=MeOut)
-def login(body: LoginIn, response: Response) -> MeOut:
+def login(body: LoginIn, request: Request, response: Response) -> MeOut:
+    enforce_login_rate_limit(request, body.email)
     settings = get_settings()
 
     if not settings.ADMIN_PASSWORD_HASH or not settings.SESSION_SECRET:

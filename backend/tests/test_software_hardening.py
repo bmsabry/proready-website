@@ -983,7 +983,118 @@ def test_l3_11_8_encoded_path_traversal_and_download_function_guards(client):
     dl_js = (
         Path(__file__).resolve().parents[2] / "functions" / "download" / "[[slug]].js"
     ).read_text(encoding="utf-8")
-    assert "PRO3DWORKS_VERSION = '3.2.11'" in dl_js
+    assert "PRO3DWORKS_VERSION = '3.2.12'" in dl_js
+    assert "Object.hasOwn(STATIC_ASSET_PATHS, slug)" in dl_js
     assert "/%2e/i" in dl_js and "/%2f/i" in dl_js and "/%5c/i" in dl_js
     assert "assetUrl.pathname.startsWith('/downloads/')" in dl_js
     assert "'Cache-Control': 'no-store'" in dl_js
+
+
+def test_l3_12_3_login_rate_limiting(client, monkeypatch):
+    import bcrypt
+    from app import rate_limit as rl
+    from app.routes import auth as auth_routes
+
+    settings = get_settings()
+    pw_hash = bcrypt.hashpw(b"correct-password", bcrypt.gensalt(rounds=4)).decode()
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD_HASH", pw_hash)
+
+    verify_calls = [0]
+    orig_verify = auth_routes._verify_password
+
+    def spy_verify(password: str, password_hash: str) -> bool:
+        verify_calls[0] += 1
+        return orig_verify(password, password_hash)
+
+    monkeypatch.setattr(auth_routes, "_verify_password", spy_verify)
+
+    # 1. Admin login per-email limit (8 attempts / 900s), then 429 + Retry-After before bcrypt
+    rl.reset_login_rate_limits()
+    for _ in range(8):
+        r = client.post(
+            "/api/admin/login",
+            json={"email": "admin@example.com", "password": "wrong-password"},
+        )
+        assert r.status_code == 401
+    assert verify_calls[0] == 8
+
+    blocked_admin = client.post(
+        "/api/admin/login",
+        json={"email": "admin@example.com", "password": "wrong-password"},
+    )
+    assert blocked_admin.status_code == 429
+    assert blocked_admin.headers.get("Retry-After") == "900"
+    assert verify_calls[0] == 8  # rate limit triggered before bcrypt
+
+    # 2. Admin login per-IP limit (20 attempts across distinct emails)
+    rl.reset_login_rate_limits()
+    for i in range(20):
+        r = client.post(
+            "/api/admin/login",
+            json={"email": f"probe-{i}@example.com", "password": "wrong-password"},
+        )
+        assert r.status_code == 401
+    blocked_ip = client.post(
+        "/api/admin/login",
+        json={"email": "probe-21@example.com", "password": "wrong-password"},
+    )
+    assert blocked_ip.status_code == 429
+    assert blocked_ip.headers.get("Retry-After") == "900"
+
+    # 3. Compat /auth/login shares login limiter and enforces 429 + Retry-After before bcrypt
+    rl.reset_login_rate_limits()
+    compat_verify_calls = [0]
+    from app.routes import compat as compat_routes
+
+    def spy_compat_verify(password: str, password_hash: str) -> bool:
+        compat_verify_calls[0] += 1
+        return False
+
+    monkeypatch.setattr(compat_routes, "verify_password", spy_compat_verify)
+    # Create one learner with a password hash so verify_password would run if reached
+    signup_r = client.post(
+        "/auth/signup",
+        json={"email": "compat-rl@example.com", "password": "secret-password-123"},
+    )
+    assert signup_r.status_code == 201
+
+    for _ in range(8):
+        r = client.post(
+            "/auth/login",
+            json={"email": "compat-rl@example.com", "password": "wrong-password"},
+        )
+        assert r.status_code == 401
+    assert compat_verify_calls[0] == 8
+
+    blocked_compat = client.post(
+        "/auth/login",
+        json={"email": "compat-rl@example.com", "password": "wrong-password"},
+    )
+    assert blocked_compat.status_code == 429
+    assert blocked_compat.headers.get("Retry-After") == "900"
+    assert compat_verify_calls[0] == 8
+
+
+def test_l3_12_6_asset_path_requires_downloads_prefix(client):
+    from app.routes.software import _validate_asset_path
+
+    assert _validate_asset_path(None) is None
+    assert _validate_asset_path("   ") == ""
+    assert (
+        _validate_asset_path("/downloads/Pro3DWorks-Setup-x64.exe")
+        == "/downloads/Pro3DWorks-Setup-x64.exe"
+    )
+
+    for bad in ("/x", "/static/file.exe", "/downloads", "/api/healthz"):
+        with pytest.raises(ValueError):
+            _validate_asset_path(bad)
+        r = client.post(
+            "/api/admin/software",
+            headers=ADMIN,
+            json={
+                "slug": f"non-dl-asset-{abs(hash(bad)) % 10000}",
+                "name": "Bad Prefix Asset",
+                "asset_path": bad,
+            },
+        )
+        assert r.status_code == 422, f"Expected 422 for {bad!r}, got {r.status_code}"

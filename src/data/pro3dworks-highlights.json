@@ -1,7 +1,7 @@
 {
-  "version": "3.2.11",
+  "version": "3.2.12",
   "name": "Clearer Waterjet DXF previews, Excel BOM export and CAD checks",
-  "summary": "Pro3DWorks v3.2.11 updates the standalone viewer and Windows desktop app with Waterjet DXF previews, formatted Excel BOM exports, and local CAD checks.",
+  "summary": "Pro3DWorks v3.2.12 updates the standalone viewer and Windows desktop app with stronger licensing checks, clearer native CAD setup guidance, and local CAD checks.",
   "highlights": [
     {
       "title": "Waterjet DXF & PDF screening preview",
@@ -21,10 +21,11 @@
     }
   ],
   "notes": [
-    "Pro tools run in the Windows desktop app with an active trial or licence; the downloaded HTML file runs the Free Basic tools.",
-    "Windows desktop app: online-activated keys (including online perpetual keys) refresh at launch, every 6 hours, on focus return, and past expiry; offline .p3dwlic file import accepts offline-eligible Shop and Perpetual licences (time-limited offline licences preserve the monotonic clock mark while non-expiring perpetual licences rebase cleanly on import).",
+    "Pro tools — including native SolidWorks and Siemens NX decoding — run in the Windows desktop app with an active 15-day Pro trial or Pro/Shop/Perpetual licence; the downloaded HTML file runs the Free Basic tools (plus SolidWorks saved-display previews).",
+    "Windows desktop app: only online-activated or online-refreshed tokens whose signed issue time matches the local clock may rebase the monotonic clock mark; offline .p3dwlic file imports (including non-expiring perpetual licences) never lower clock.dat.",
+    "Windows desktop app: online shop_* and pro tokens with a signed recheck_after date enforce online re-validation and signed grace_until windows, and the licence status surfaces recheck_after and online_recheck_required directly.",
     "Windows desktop app: release builds restrict P3DW_LICENSE_API_BASE overrides to https://proreadyengineer.com subdomains, enforce Windows registry camelCase/snake_case policy consistency, and respect Windows proxy settings and certificate stores.",
-    "Windows Native Kit: Start-Pro3DWorks-Native.cmd accepts strictly numeric helper version folders and checks all Node.js installs on PATH and standard folders for Node 20 or newer; Setup-Native-Helper.ps1 and Install-Open-CAD-Providers.ps1 scan all PATH candidates for Node 20+ (and Python 3.12 for setup) and honour managed offline policy.",
+    "Windows Native Kit: Setup-Native-Helper.ps1 directs Desktop wizard users back to Pro3DWorks Desktop (Re-check Status), Setup-Pro3DWorks-Native.cmd skips pause under -NoLaunch, and Start-Pro3DWorks-CAD-Bridge.cmd scans all Node.js installs for Node 20 or newer.",
     "AI endpoints: requests do not follow redirects, plain http to another computer needs per-host confirmation, and image requests retry automatically only on 429, 503 or 529 replies.",
     "All CAD geometry, RFQ intake, CNC DFM, DXF screening, Release Review, PDF-to-DXF/DWG conversion and renders run on your computer; no model is uploaded.",
     "Managed offline mode ('no_external_network') provides technical egress controls and is not a claim of organizational ISO/IEC 27001 certification or TISAX assessment.",

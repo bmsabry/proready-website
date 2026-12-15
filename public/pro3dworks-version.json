@@ -1,8 +1,8 @@
 {
-  "latest": "3.2.11",
-  "version": "3.2.11",
+  "latest": "3.2.12",
+  "version": "3.2.12",
   "released": "2026-12-14",
   "url": "https://www.proreadyengineer.com/products/pro3dworks?src=app-update",
   "installerUrl": "https://www.proreadyengineer.com/download/pro3dworks-installer",
-  "nativeKitUrl": "https://github.com/bmsabry/Pro3DWorks/releases/download/v3.2.11/Pro3DWorks-v3.2.11-Windows-Native-Kit.zip"
+  "nativeKitUrl": "https://github.com/bmsabry/Pro3DWorks/releases/download/v3.2.12/Pro3DWorks-v3.2.12-Windows-Native-Kit.zip"
 }

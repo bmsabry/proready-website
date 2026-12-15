@@ -324,7 +324,7 @@ function NewSoftwareForm({
         />
         <LabeledInput label="Name" value={name} onChange={setName} />
         <LabeledInput
-          label="Asset path (download file, e.g. downloads/Pro3DWorks.zip)"
+          label="Asset path (download file, e.g. /downloads/Pro3DWorks-Setup-x64.exe)"
           value={assetPath}
           onChange={setAssetPath}
           mono
