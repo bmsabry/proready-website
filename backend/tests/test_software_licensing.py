@@ -261,7 +261,8 @@ def test_stripe_checkout_webhook_activation_renewal_and_portal(client, monkeypat
             claims = verify_envelope(ra.json()["token"])
             assert claims["kind"] == "license"
             assert claims["license_key"] == lic_key
-            assert claims["grace_until"] > claims["exp"]
+            assert claims["recheck_after"] == claims["iat"] + 30 * 86400
+            assert claims["grace_until"] == claims["recheck_after"] + 7 * 86400
 
         ra4 = c.post(
             "/api/software/license/activate",
@@ -2354,3 +2355,205 @@ def test_l3_12_5_out_of_order_webhooks_and_deactivate_lock(client, monkeypatch):
     assert r_deact.status_code == 200
     assert r_deact.json() == {"ok": True, "released": True}
     assert lock_calls == [lic_id]
+
+
+def test_l3_13_1_pro_online_recheck_and_grace_vs_offline_export(client):
+    from app.software_licensing import issue_license_token
+
+    # 1. pro_yearly online activation & refresh -> recheck_after = iat + 30d, grace_until = recheck_after + 7d
+    r_yr = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={"product": "pro3dworks", "plan": "pro_yearly", "email": "l3131-pro-yr@shop.com"},
+    )
+    assert r_yr.status_code == 201
+    yr_id = r_yr.json()["id"]
+    yr_key = r_yr.json()["license_key"]
+
+    r_act = client.post(
+        "/api/software/license/activate",
+        json={"product": "pro3dworks", "license_key": yr_key, "machine_id": "mach-pro-yr-1"},
+    )
+    assert r_act.status_code == 200
+    yr_claims = verify_envelope(r_act.json()["token"])
+    assert yr_claims is not None
+    assert yr_claims["recheck_after"] == yr_claims["iat"] + 30 * 86400
+    assert yr_claims["grace_until"] == yr_claims["recheck_after"] + 7 * 86400
+
+    r_ref = client.post(
+        "/api/software/license/refresh",
+        json={"product": "pro3dworks", "license_key": yr_key, "machine_id": "mach-pro-yr-1"},
+    )
+    assert r_ref.status_code == 200
+    ref_claims = verify_envelope(r_ref.json()["token"])
+    assert ref_claims is not None
+    assert ref_claims["recheck_after"] == ref_claims["iat"] + 30 * 86400
+    assert ref_claims["grace_until"] == ref_claims["recheck_after"] + 7 * 86400
+
+    # Offline export (online_perpetual=False or machine_id='*') keeps no recheck_after and full exp + 14d
+    db = SessionLocal()
+    try:
+        lic_yr = db.get(SoftwareLicense, yr_id)
+        assert lic_yr is not None
+        off_claims = verify_envelope(
+            issue_license_token(lic_yr, machine_id="mach-pro-yr-off", online_perpetual=False)
+        )
+        wild_claims = verify_envelope(
+            issue_license_token(lic_yr, machine_id="*", online_perpetual=True)
+        )
+        assert off_claims is not None and wild_claims is not None
+        assert "recheck_after" not in off_claims
+        assert off_claims["grace_until"] == off_claims["exp"] + 14 * 86400
+        assert "recheck_after" not in wild_claims
+        assert wild_claims["grace_until"] == wild_claims["exp"] + 14 * 86400
+    finally:
+        db.close()
+
+    # 2. pro_monthly with exp < iat + 30d clamps recheck_after to exp, grace_until = recheck_after + 7d
+    r_mo = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={
+            "product": "pro3dworks",
+            "plan": "pro_monthly",
+            "email": "l3131-pro-mo@shop.com",
+            "days_valid": 10,
+        },
+    )
+    assert r_mo.status_code == 201
+    mo_key = r_mo.json()["license_key"]
+    r_act_mo = client.post(
+        "/api/software/license/activate",
+        json={"product": "pro3dworks", "license_key": mo_key, "machine_id": "mach-pro-mo-1"},
+    )
+    assert r_act_mo.status_code == 200
+    mo_claims = verify_envelope(r_act_mo.json()["token"])
+    assert mo_claims is not None
+    assert mo_claims["recheck_after"] == mo_claims["exp"]
+    assert mo_claims["grace_until"] == mo_claims["recheck_after"] + 7 * 86400
+
+
+def test_l3_13_2_canceled_non_resurrection_and_async_payment_failed_lock(client, monkeypatch):
+    from contextlib import contextmanager
+    from app import software_licensing as sl
+
+    r = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={"product": "pro3dworks", "plan": "pro_monthly", "email": "l3132@shop.com"},
+    )
+    assert r.status_code == 201
+    lic_id = r.json()["id"]
+
+    db = SessionLocal()
+    try:
+        lic = db.get(SoftwareLicense, lic_id)
+        assert lic is not None
+        lic.stripe_subscription_id = "sub_l3132_cancel"
+        lic.stripe_checkout_session_id = "cs_l3132_async_fail"
+        lic.status = "canceled"
+        orig_end = lic.current_period_end
+        db.commit()
+
+        # Out-of-order customer.subscription.updated must NOT resurrect canceled license
+        future_end = int((datetime.now(timezone.utc) + timedelta(days=120)).timestamp())
+        handled = sl.handle_software_stripe_event(
+            db,
+            "customer.subscription.updated",
+            {
+                "id": "sub_l3132_cancel",
+                "status": "active",
+                "current_period_end": future_end,
+            },
+        )
+        assert handled is True
+        db.refresh(lic)
+        assert lic.status == "canceled"
+        assert lic.current_period_end == orig_end
+
+        # checkout.session.async_payment_failed must acquire lock_license_row and revoke
+        lock_calls: list[int] = []
+        orig_lock = sl.lock_license_row
+
+        @contextmanager
+        def spy_lock(db_arg, lid):
+            lock_calls.append(lid)
+            with orig_lock(db_arg, lid) as row:
+                yield row
+
+        monkeypatch.setattr(sl, "lock_license_row", spy_lock)
+        lic.status = "active"
+        db.commit()
+
+        handled_fail = sl.handle_software_stripe_event(
+            db,
+            "checkout.session.async_payment_failed",
+            {"id": "cs_l3132_async_fail", "metadata": {"kind": "software_license"}},
+        )
+        assert handled_fail is True
+        assert lock_calls == [lic_id]
+        db.refresh(lic)
+        assert lic.status == "revoked"
+    finally:
+        db.close()
+
+
+def test_l3_13_3_window_lru_cap_and_eviction(monkeypatch):
+    from app import rate_limit as rl
+
+    now = [1000.0]
+    monkeypatch.setattr(rl.time, "monotonic", lambda: now[0])
+
+    w = rl._Window(limit=2, seconds=60, max_keys=3, sweep_interval_s=30.0)
+    assert w.allow("k1") is True
+    now[0] += 1.0
+    assert w.allow("k2") is True
+    now[0] += 1.0
+    # Touch k1 again so k2 becomes least-recently-used
+    assert w.allow("k1") is True
+    now[0] += 1.0
+    assert w.allow("k3") is True
+    assert list(w._hits.keys()) == ["k2", "k1", "k3"]
+
+    # Adding k4 past max_keys=3 evicts k2 (LRU), keeping k1 and k3
+    now[0] += 1.0
+    assert w.allow("k4") is True
+    assert len(w._hits) == 3
+    assert "k2" not in w._hits
+    assert list(w._hits.keys()) == ["k1", "k3", "k4"]
+    # k1 still remembers its 2 hits in the current window
+    assert w.allow("k1") is False
+
+    # After window expiry + sweep_interval_s, stale entries are purged
+    now[0] += 65.0
+    assert w.allow("k5") is True
+    assert list(w._hits.keys()) == ["k5"]
+
+
+def test_l3_13_7_checkout_status_no_store_headers(client):
+    r_pending = client.get("/api/software/checkout/cs_nonexistent_headers_1")
+    assert r_pending.status_code == 200
+    assert r_pending.headers.get("cache-control") == "no-store"
+    assert r_pending.headers.get("pragma") == "no-cache"
+
+    r_comp = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={"product": "pro3dworks", "plan": "pro_yearly", "email": "l3137@shop.com"},
+    )
+    assert r_comp.status_code == 201
+    lic_id = r_comp.json()["id"]
+    db = SessionLocal()
+    try:
+        lic = db.get(SoftwareLicense, lic_id)
+        assert lic is not None
+        lic.stripe_checkout_session_id = "cs_l3137_active_1"
+        db.commit()
+    finally:
+        db.close()
+
+    r_active = client.get("/api/software/checkout/cs_l3137_active_1")
+    assert r_active.status_code == 200
+    assert r_active.json()["paid"] is True
+    assert r_active.headers.get("cache-control") == "no-store"
+    assert r_active.headers.get("pragma") == "no-cache"

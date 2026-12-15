@@ -61,7 +61,6 @@ from sqlalchemy.orm import Session
 
 from .. import consult, consult_auto
 from .. import consult_invites as invites
-from ..activity import client_ip
 from ..config import get_settings
 from ..consult_models import ConsultBooking
 from ..db import get_db
@@ -155,7 +154,7 @@ def _ip(request: Request) -> str:
     decision links are counted only after their token has been checked."""
     for said in (
         request.headers.get("cf-connecting-ip") or "",
-        client_ip(request.headers, ""),                      # first entry of X-Forwarded-For
+        (request.headers.get("x-forwarded-for") or "").split(",")[0].strip(),
         request.client.host if request.client else "",       # the socket's own address
     ):
         address = _address(said)

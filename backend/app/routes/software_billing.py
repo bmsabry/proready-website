@@ -5,7 +5,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
@@ -614,8 +614,13 @@ def create_software_checkout(
 
 @public_router.get("/checkout/{session_id}")
 def software_checkout_status(
-    session_id: str, request: Request, db: Session = Depends(get_db)
+    session_id: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
 ) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     _limit_ip(request, "checkout_status_ip")
     clean_session_id = session_id.strip()
     _limit_key("checkout_status_session", clean_session_id)

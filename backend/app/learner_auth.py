@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from fastapi import Cookie, Depends, HTTPException, Request, Response, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -111,6 +112,22 @@ def clear_learner_cookie(response: Response) -> None:
 # Magic-link tokens
 # -----------------------------------------------------------------------------
 
+def sanitize_next_path(raw: Optional[str], default: str = "/learn") -> str:
+    """Allow only safe same-origin relative paths; fall back to `default`."""
+    if not isinstance(raw, str):
+        return default
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return default
+    candidate = raw.strip()
+    if not candidate:
+        return default
+    if not candidate.startswith("/") or candidate.startswith("//"):
+        return default
+    if "\\" in candidate or ":" in candidate:
+        return default
+    return candidate
+
+
 def hash_login_token(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -132,7 +149,7 @@ def issue_login_token(
         token_hash=hash_login_token(raw),
         expires_at=datetime.now(timezone.utc)
         + timedelta(seconds=ttl_seconds or settings.LOGIN_LINK_TTL_SECONDS),
-        next_path=next_path or "/learn",
+        next_path=sanitize_next_path(next_path),
     )
     db.add(row)
     db.commit()
@@ -166,7 +183,7 @@ def consume_login_token(db: Session, raw: str) -> tuple[Learner, str] | None:
     row.used_at = datetime.now(timezone.utc)
     learner.last_login_at = datetime.now(timezone.utc)
     db.commit()
-    return learner, row.next_path
+    return learner, sanitize_next_path(row.next_path)
 
 
 def recent_link_count(db: Session, learner_id: int, *, within_seconds: int = 3600) -> int:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import ipaddress
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Optional
 
 from fastapi import HTTPException, Request, status
@@ -13,23 +13,48 @@ from .config import get_settings
 
 
 class _Window:
-    """At most `limit` hits per `seconds` for one key."""
+    """At most `limit` hits per `seconds` for one key, bounded by `max_keys`."""
 
-    def __init__(self, limit: int, seconds: int):
-        self.limit, self.seconds = limit, seconds
-        self._hits: dict[str, deque[float]] = {}
+    def __init__(
+        self,
+        limit: int,
+        seconds: int,
+        *,
+        max_keys: int = 10_000,
+        sweep_interval_s: float = 30.0,
+    ):
+        self.limit = limit
+        self.seconds = seconds
+        self.max_keys = max(1, int(max_keys))
+        self.sweep_interval_s = float(sweep_interval_s)
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
+        self._last_sweep: float = 0.0
         self._lock = threading.Lock()
 
     def allow(self, key: str) -> bool:
         now = time.monotonic()
+        cutoff = now - self.seconds
         with self._lock:
-            if len(self._hits) > 5000:
+            if (
+                len(self._hits) >= self.max_keys
+                or (now - self._last_sweep) >= self.sweep_interval_s
+            ):
                 for k in [
-                    k for k, q in self._hits.items() if not q or q[-1] <= now - self.seconds
+                    k for k, q in self._hits.items() if not q or q[-1] <= cutoff
                 ]:
                     del self._hits[k]
-            q = self._hits.setdefault(key, deque())
-            while q and q[0] <= now - self.seconds:
+                self._last_sweep = now
+
+            q = self._hits.get(key)
+            if q is not None:
+                self._hits.move_to_end(key)
+            else:
+                while len(self._hits) >= self.max_keys:
+                    self._hits.popitem(last=False)
+                q = deque()
+                self._hits[key] = q
+
+            while q and q[0] <= cutoff:
                 q.popleft()
             if len(q) >= self.limit:
                 return False
@@ -39,6 +64,7 @@ class _Window:
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()
+            self._last_sweep = 0.0
 
 
 def _address(text: str) -> str:
@@ -150,6 +176,18 @@ def client_ip(request: Request) -> str:
 
 LOGIN_IP_LIMITER = _Window(20, 900)
 LOGIN_EMAIL_LIMITER = _Window(8, 900)
+_signup_limiter = _Window(15, 3600)
+
+
+def check_signup_rate(request: Optional[Request]) -> None:
+    """Enforce per-IP signup rate limits before password hashing or DB writes."""
+    if request is not None:
+        if not _signup_limiter.allow(client_ip(request)):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many signup attempts in a short time. Please wait a few minutes and try again.",
+                headers={"Retry-After": str(_signup_limiter.seconds)},
+            )
 
 
 def enforce_login_rate_limit(request: Optional[Request], email: str) -> None:
@@ -170,7 +208,13 @@ def enforce_login_rate_limit(request: Optional[Request], email: str) -> None:
         )
 
 
-def reset_login_rate_limits() -> None:
-    """Clear all in-memory login rate-limit windows (used by tests)."""
+def reset_all() -> None:
+    """Clear all in-memory rate-limit windows (used by tests)."""
     LOGIN_IP_LIMITER.reset()
     LOGIN_EMAIL_LIMITER.reset()
+    _signup_limiter.reset()
+
+
+def reset_login_rate_limits() -> None:
+    """Clear all in-memory login rate-limit windows (used by tests)."""
+    reset_all()

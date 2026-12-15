@@ -25,7 +25,7 @@ from ..db import get_db
 from ..deploy_auth import DEPLOYER, deployer_may_write, require_admin_or_deployer
 from ..deps import require_admin
 from ..emailer import enrollment_granted_html, login_link_html, send_email, ttl_phrase
-from ..learner_auth import issue_login_token
+from ..learner_auth import issue_login_token, sanitize_next_path
 from ..progress_guard import allow_progress_loss
 from ..models import (
     LearnerRequest,
@@ -662,7 +662,7 @@ def login_link(
     else:
         ttl = settings.ADMIN_COPY_LINK_TTL_SECONDS
     raw = issue_login_token(
-        db, learner, next_path=body.next_path or "/learn", ttl_seconds=ttl
+        db, learner, next_path=sanitize_next_path(body.next_path), ttl_seconds=ttl
     )
     link = f"{settings.SITE_URL}/learn/signin?token={raw}"
     if body.send_email:

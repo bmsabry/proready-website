@@ -48,7 +48,7 @@ from .. import activity
 from ..config import get_settings
 from ..db import get_db, release_connection
 from ..models import Learner, ModuleState
-from ..rate_limit import enforce_login_rate_limit
+from ..rate_limit import check_signup_rate, enforce_login_rate_limit
 
 log = logging.getLogger(__name__)
 
@@ -311,7 +311,7 @@ def _user_out(learner: Learner) -> UserOut:
 
 @auth_router.post("/signup", response_model=TokenResponse,
                   status_code=status.HTTP_201_CREATED)
-def signup(body: SignupRequest, db: Session = Depends(get_db)) -> TokenResponse:
+def signup(body: SignupRequest, request: Request, db: Session = Depends(get_db)) -> TokenResponse:
     """Create an account, or claim one that exists without a password.
 
     A buyer provisioned by Stripe already has a Learner row with no password.
@@ -319,6 +319,7 @@ def signup(body: SignupRequest, db: Session = Depends(get_db)) -> TokenResponse:
     colliding — otherwise the person who just paid cannot get into the quiz
     apps without a support email.
     """
+    check_signup_rate(request)
     email = body.email.lower().strip()
     learner = db.execute(
         select(Learner).where(Learner.email == email)
@@ -397,7 +398,7 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)) -
     try:
         activity.touch_visit(
             db, learner.id, activity.APP_DEVICE,
-            ip=activity.client_ip(request.headers, request.client.host if request.client else ""),
+            ip=activity.client_ip(request),
             user_agent=request.headers.get("user-agent", ""), sign_in="password",
         )
         db.commit()
@@ -658,7 +659,7 @@ def put_progress(
     try:
         activity.touch_visit(
             db, learner.id, activity.APP_DEVICE,
-            ip=activity.client_ip(request.headers, request.client.host if request.client else ""),
+            ip=activity.client_ip(request),
             user_agent=request.headers.get("user-agent", ""), now=now,
         )
         db.commit()

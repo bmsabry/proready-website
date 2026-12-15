@@ -465,3 +465,40 @@ def test_set_password_replaces_a_forgotten_one(c):
     set_password_then_login(c, email, "second-password-2")
     assert c.post("/auth/login", json={"email": email, "password": "first-password-1"}).status_code == 401
     assert c.post("/auth/login", json={"email": email, "password": "second-password-2"}).status_code == 200
+
+
+def test_l3_13_6_signup_rate_limit_returns_429_before_bcrypt(c, monkeypatch):
+    from app import rate_limit as rl
+    from app.routes import compat as compat_routes
+
+    rl.reset_all()
+    hash_calls = [0]
+    orig_hash = compat_routes.hash_password
+
+    def spy_hash(pw: str) -> str:
+        hash_calls[0] += 1
+        return orig_hash(pw)
+
+    monkeypatch.setattr(compat_routes, "hash_password", spy_hash)
+
+    for i in range(15):
+        r = c.post(
+            "/auth/signup",
+            json={"email": f"signup-rl-{i}@example.com", "password": PASSWORD},
+        )
+        assert r.status_code == 201
+    assert hash_calls[0] == 15
+
+    r_blocked = c.post(
+        "/auth/signup",
+        json={"email": "signup-rl-16@example.com", "password": PASSWORD},
+    )
+    assert r_blocked.status_code == 429
+    assert r_blocked.headers.get("Retry-After") == "3600"
+    assert hash_calls[0] == 15
+
+    db = SessionLocal()
+    try:
+        assert db.query(Learner).filter(Learner.email == "signup-rl-16@example.com").one_or_none() is None
+    finally:
+        db.close()

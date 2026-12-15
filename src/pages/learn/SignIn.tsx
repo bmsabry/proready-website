@@ -70,7 +70,11 @@ const SignIn: React.FC = () => {
     setError('');
     try {
       const res = await academy.verify(token);
-      navigate(res.next_path || '/learn', { replace: true });
+      const safeNext =
+        res.next_path && /^\/learn(\/|\?|$)/.test(res.next_path)
+          ? res.next_path
+          : '/learn';
+      navigate(safeNext, { replace: true });
     } catch (err) {
       // A link opened twice (mail app preview, then "open in browser";
       // a re-tap) is used up on the second load — but if the first load

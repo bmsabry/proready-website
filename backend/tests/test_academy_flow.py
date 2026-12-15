@@ -831,3 +831,74 @@ def test_owner_access_can_be_taken_back(client):
     db = SessionLocal()
     assert db.query(Learner).filter(Learner.email == temp).one().is_staff is False
     db.close()
+
+
+def test_l3_13_5_sanitize_next_path_blocks_open_redirects(client):
+    from app.learner_auth import consume_login_token, issue_login_token, sanitize_next_path
+
+    for bad in (
+        "//evil.example",
+        "//evil.example/learn",
+        "https://evil.example/learn",
+        "http://evil.example",
+        "javascript:alert(1)",
+        "/\\evil.example",
+        "/learn\\foo",
+        "/learn\r\nSet-Cookie: a=b",
+        "/learn\x00",
+        "/learn:evil",
+        "",
+        "   ",
+    ):
+        assert sanitize_next_path(bad) == "/learn", f"Failed to reject {bad!r}"
+
+    for good in ("/learn", "/learn/micro-gas-turbine-design", "/learn?password=1"):
+        assert sanitize_next_path(good) == good
+
+    email = "next-path-guard@example.com"
+    client.post(
+        "/api/admin/academy/grant",
+        headers=ADMIN,
+        json={"email": email, "product_code": PRODUCT, "send_email_invite": False},
+    )
+
+    db = SessionLocal()
+    try:
+        learner = db.query(Learner).filter(Learner.email == email).one()
+        learner_id = learner.id
+        raw = issue_login_token(db, learner, next_path="//evil.example/phish")
+        res = consume_login_token(db, raw)
+        assert res is not None
+        assert res[1] == "/learn"
+    finally:
+        db.close()
+
+    # Admin login-link endpoint also sanitizes next_path
+    r_admin = client.post(
+        "/api/admin/academy/login-link",
+        headers=ADMIN,
+        json={"email": email, "next_path": "//evil.example", "send_email": False},
+    )
+    assert r_admin.status_code == 200
+    tok = r_admin.json()["link"].split("token=")[1]
+    r_ver = client.post("/api/academy/auth/verify", json={"token": tok})
+    assert r_ver.status_code == 200
+    assert r_ver.json()["next_path"] == "/learn"
+
+    # Public request-link endpoint also sanitizes next_path
+    r_req = client.post(
+        "/api/academy/auth/request-link",
+        json={"email": email, "next_path": "//evil.example", "website": ""},
+    )
+    assert r_req.status_code == 200
+    db = SessionLocal()
+    try:
+        latest = (
+            db.query(LoginToken)
+            .filter(LoginToken.learner_id == learner_id)
+            .order_by(LoginToken.id.desc())
+            .first()
+        )
+        assert latest is not None and latest.next_path == "/learn"
+    finally:
+        db.close()

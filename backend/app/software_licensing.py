@@ -70,7 +70,7 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
             "Full Pro3DWorks v3 suite for solo engineers and waterjet/CNC shops: "
             "unlimited PDF-to-DXF/DWG Waterjet exports, Native SolidWorks & NX bridge, "
             "B-Rep inspection, 1D Tolerance Stack-Up, PMI, Photoreal Studio & BYOK AI "
-            "(up to 3 workstations)."
+            "(up to 3 workstations; online check-in every 30 days + 7-day offline grace)."
         ),
     },
     "pro_yearly": {
@@ -89,7 +89,8 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
         "description": (
             "Annual Pro3DWorks v3 license at Founding Launch savings (~28% off). "
             "Includes unlimited PDF-to-Waterjet DXF/DWG exports, SolidWorks & NX "
-            "native viewer support, and all 3D inspection tools (up to 3 workstations)."
+            "native viewer support, and all 3D inspection tools (up to 3 workstations; "
+            "online check-in every 30 days + 7-day offline grace)."
         ),
     },
     "shop_monthly": {
@@ -107,7 +108,8 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
         "price_setting": "STRIPE_PRICE_P3DW_SHOP_MONTHLY",
         "description": (
             "5 transferable team seats across office estimators, engineers & shop-floor "
-            "waterjet controllers, plus air-gapped offline license file option."
+            "waterjet controllers (online seats re-validate every 30 days + 7-day "
+            "offline grace), plus air-gapped .p3dwlic offline license file option."
         ),
     },
     "shop_yearly": {
@@ -125,8 +127,9 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
         "price_setting": "STRIPE_PRICE_P3DW_SHOP_YEARLY",
         "description": (
             "Annual 5-seat fabrication shop & engineering team pack (saves 2 months vs. "
-            "monthly) with offline .p3dwlic activation and managed no_external_network "
-            "egress controls for air-gapped workstations."
+            "monthly; online seats re-validate every 30 days + 7-day offline grace) with "
+            "offline .p3dwlic activation and managed no_external_network egress controls "
+            "for air-gapped workstations."
         ),
     },
     "perpetual": {
@@ -385,7 +388,6 @@ def issue_license_token(
             online_perpetual
             and effective_machine_id != "*"
             and lic.status == "active"
-            and lic.plan in ("shop_monthly", "shop_yearly")
         ):
             recheck_ts = (
                 min(exp_ts, now_ts + 30 * 86400)
@@ -1305,12 +1307,14 @@ def handle_software_stripe_event(
 
     if event_type == "checkout.session.async_payment_failed" and meta.get("kind") == "software_license":
         sid = str(obj.get("id") or "")
-        lic = db.execute(
-            select(SoftwareLicense).where(SoftwareLicense.stripe_checkout_session_id == sid)
+        lic_id = db.execute(
+            select(SoftwareLicense.id).where(SoftwareLicense.stripe_checkout_session_id == sid)
         ).scalar_one_or_none()
-        if lic is not None and lic.status != "revoked":
-            lic.status = "revoked"
-            db.commit()
+        if lic_id is not None:
+            with lock_license_row(db, lic_id) as lic:
+                if lic is not None and lic.status != "revoked":
+                    lic.status = "revoked"
+                    db.commit()
         return True
 
     if event_type in ("invoice.paid", "invoice.payment_failed"):
@@ -1404,10 +1408,11 @@ def handle_software_stripe_event(
         with lock_license_row(db, lic_id) as lic:
             if lic is None:
                 return False
-            if lic.status == "revoked":
+            if lic.status in ("revoked", "canceled"):
                 log.info(
-                    "Ignoring %s for revoked software license %s (sub %s)",
+                    "Ignoring %s for %s software license %s (sub %s)",
                     event_type,
+                    lic.status,
                     mask_license_key(lic.license_key),
                     sub_id,
                 )

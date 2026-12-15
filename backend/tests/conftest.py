@@ -121,8 +121,8 @@ _load_test_gt05_bank()
 
 @pytest.fixture(autouse=True)
 def _reset_login_rate_limits():
-    from app.rate_limit import reset_login_rate_limits
+    from app.rate_limit import reset_all
 
-    reset_login_rate_limits()
+    reset_all()
     yield
-    reset_login_rate_limits()
+    reset_all()

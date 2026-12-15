@@ -2794,7 +2794,8 @@ def software_payment_failed_html(
     body += _p(
         f"We couldn't process the renewal payment for your <strong>{e(product_name)}</strong> subscription "
         f"(<code>{e(license_key)}</code>, {e(plan_label)}). "
-        "Your desktop app remains active during our 14-day offline grace window so shop work isn't interrupted."
+        "Your desktop app remains active through up to 7 days of offline grace past your next 30-day check-in "
+        "(or 14 days past renewal for offline-file seats) so shop work isn't interrupted."
     )
     body += _p("Please update your payment method in Stripe to avoid falling back to Free Basic Viewer mode.")
     body += _cta_button("Update Payment Method", portal_url)

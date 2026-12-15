@@ -983,7 +983,7 @@ def test_l3_11_8_encoded_path_traversal_and_download_function_guards(client):
     dl_js = (
         Path(__file__).resolve().parents[2] / "functions" / "download" / "[[slug]].js"
     ).read_text(encoding="utf-8")
-    assert "PRO3DWORKS_VERSION = '3.2.12'" in dl_js
+    assert "PRO3DWORKS_VERSION = '3.2.13'" in dl_js
     assert "Object.hasOwn(STATIC_ASSET_PATHS, slug)" in dl_js
     assert "/%2e/i" in dl_js and "/%2f/i" in dl_js and "/%5c/i" in dl_js
     assert "assetUrl.pathname.startsWith('/downloads/')" in dl_js

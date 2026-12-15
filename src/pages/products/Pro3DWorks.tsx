@@ -178,7 +178,7 @@ const FAQS = [
   },
   {
     q: 'Can our air-gapped shop floor computer run Pro3DWorks offline?',
-    a: 'Yes. All CAD, DXF, PDF, RFQ, CNC DFM, and Release Review processing runs 100% locally with zero file uploads. Trial/Pro key activation requires an online check and caches signed Ed25519 tokens locally (14-day offline renewal grace for Pro, 30-day periodic re-validation + 7-day grace for online-activated Shop and Perpetual keys). For permanently disconnected CNC/waterjet PCs, Shop / Team 5-Pack and Perpetual v3.x support signed offline .p3dwlic license files (with no periodic online recheck for Perpetual .p3dwlic) plus IT-managed no_external_network policies via HKLM Group Policy Registry or %ProgramData%\\ProReadyEngineer\\Pro3DWorks\\policy.json, backed by an Outbound-Data Matrix, IT Deployment Runbook, and CycloneDX SBOM (note: managed offline mode provides technical egress controls and is not a claim of organizational ISO/IEC 27001 certification or TISAX assessment).',
+    a: 'Yes. All CAD, DXF, PDF, RFQ, CNC DFM, and Release Review processing runs 100% locally with zero file uploads. Trial/Pro key activation requires an online check and caches signed Ed25519 tokens locally (30-day periodic online check-in + 7-day offline grace for online-activated Pro, Shop, and Perpetual keys). For permanently disconnected CNC/waterjet PCs, Shop / Team 5-Pack and Perpetual v3.x support signed offline .p3dwlic license files (with no periodic online recheck for .p3dwlic offline files) plus IT-managed no_external_network policies via HKLM Group Policy Registry or %ProgramData%\\ProReadyEngineer\\Pro3DWorks\\policy.json, backed by an Outbound-Data Matrix, IT Deployment Runbook, and CycloneDX SBOM (note: managed offline mode provides technical egress controls and is not a claim of organizational ISO/IEC 27001 certification or TISAX assessment).',
   },
 ];
 
@@ -923,7 +923,7 @@ export default function Pro3DWorksProduct() {
                   </span>
                 </div>
                 <p className="text-xs text-cyan-200/80 mt-2 mb-5">
-                  Up to 3 workstations · 14-day offline renewal grace
+                  Up to 3 workstations · 30-day check-in (+7d offline grace)
                 </p>
                 <ul className="space-y-2.5 text-sm text-slate-200 mb-6">
                   {[
@@ -932,7 +932,7 @@ export default function Pro3DWorksProduct() {
                     'Self-contained HTML Review & RFQ Screening Reports + .p3dproject saves',
                     'Feature-Level 3-Axis CNC DFM & Evidence-Linked Release Review (STEP / Drawing / BOM with human sign-off)',
                     'Bundled SolidWorks (.SLDPRT/.SLDASM), NX (.prt) & Parasolid XT readers + 3-Plane Section, AP242 PMI & Stack-Up',
-                    'Photoreal 4K, AI Engineer (incl. RFQ Intake, CNC DFM, Release Review & DXF Preflight tools) & seat transfer (14d offline grace)',
+                    'Photoreal 4K, AI Engineer (incl. RFQ Intake, CNC DFM, Release Review & DXF Preflight tools) & seat transfer (30d check-in + 7d offline grace)',
                   ].map((f) => (
                     <li key={f} className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
@@ -970,7 +970,7 @@ export default function Pro3DWorksProduct() {
                   </span>
                 </div>
                 <p className="text-xs text-slate-300 mt-2 mb-5">
-                  5 active workstations · Air-gapped .p3dwlic option
+                  5 active workstations · 30d check-in (+7d grace) or air-gapped .p3dwlic
                 </p>
                 <ul className="space-y-2.5 text-sm text-slate-200 mb-6">
                   {[

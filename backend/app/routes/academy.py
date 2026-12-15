@@ -65,6 +65,7 @@ from ..learner_auth import (
     optional_learner,
     recent_link_count,
     require_learner,
+    sanitize_next_path,
     set_learner_cookie,
 )
 from ..models import (
@@ -325,7 +326,7 @@ def request_link(body: RequestLinkIn, request: Request, db: Session = Depends(ge
         )
         return OkOut()
 
-    next_path = body.next_path if body.next_path.startswith("/") else "/learn"
+    next_path = sanitize_next_path(body.next_path)
     raw = issue_login_token(db, learner, next_path=next_path)
     link = f"{settings.SITE_URL}/learn/signin?token={raw}"
 

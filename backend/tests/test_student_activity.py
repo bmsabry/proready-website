@@ -44,8 +44,18 @@ def admin():
         yield c
 
 
-def _sign_in(email: str, headers: dict | None = None) -> TestClient:
-    c = TestClient(app, base_url="https://testserver", headers=headers or {})
+def _proxied_app(proxy_ip: str = "127.0.0.1"):
+    async def _wrapped(scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            scope = {**scope, "client": (proxy_ip, 50000)}
+        await app(scope, receive, send)
+
+    return _wrapped
+
+
+def _sign_in(email: str, headers: dict | None = None, *, proxy_ip: str | None = None) -> TestClient:
+    target = _proxied_app(proxy_ip) if proxy_ip else app
+    c = TestClient(target, base_url="https://testserver", headers=headers or {})
     r = c.post("/api/admin/academy/login-link", json={"email": email}, headers=ADMIN)
     assert r.status_code == 200, r.text
     token = r.json()["link"].split("token=")[1]
@@ -251,8 +261,8 @@ def test_two_browsers_at_once_on_different_networks(admin, course):
     email = "shared.login@example.com"
     admin.post("/api/admin/academy/grant", json={
         "email": email, "product_code": PRODUCT, "send_email_invite": False}, headers=ADMIN)
-    a = _sign_in(email, headers={"x-forwarded-for": "203.0.113.10"})
-    b = _sign_in(email, headers={"x-forwarded-for": "198.51.100.20"})
+    a = _sign_in(email, headers={"x-forwarded-for": "203.0.113.10"}, proxy_ip="127.0.0.1")
+    b = _sign_in(email, headers={"x-forwarded-for": "198.51.100.20"}, proxy_ip="127.0.0.1")
     assert a.get(f"/api/academy/course/{PRODUCT}").status_code == 200
     assert b.get(f"/api/academy/course/{PRODUCT}").status_code == 200
     row = _row(admin, email)
@@ -260,6 +270,41 @@ def test_two_browsers_at_once_on_different_networks(admin, course):
     assert any("different networks" in f["title"] for f in row["flags"])
     d = _detail(admin, email)
     assert len(d["devices"]) == 2
+
+
+def test_l3_13_4_activity_and_device_tracking_ignore_spoofed_xff(admin, course):
+    from starlette.requests import Request
+    from app import device_tracking
+
+    def make_req(client_host: str, xff: str) -> Request:
+        return Request({
+            "type": "http",
+            "method": "GET",
+            "path": "/api/academy/me",
+            "headers": [(b"x-forwarded-for", xff.encode())],
+            "client": (client_host, 12345),
+        })
+
+    # Untrusted peer cannot spoof X-Forwarded-For in either module
+    untrusted = make_req("198.51.100.77", "203.0.113.9")
+    assert activity.client_ip(untrusted) == "198.51.100.77"
+    assert activity.client_ip(untrusted.headers, "198.51.100.77") == "198.51.100.77"
+    assert device_tracking._client_ip(untrusted) == "198.51.100.77"
+
+    # Trusted proxy picks the rightmost untrusted XFF hop, ignoring spoofed leftmost hops
+    proxied = make_req("127.0.0.1", "198.51.100.1, 203.0.113.50, 10.0.0.2")
+    assert activity.client_ip(proxied) == "203.0.113.50"
+    assert activity.client_ip(proxied.headers, "127.0.0.1") == "203.0.113.50"
+    assert device_tracking._client_ip(proxied) == "203.0.113.50"
+
+    # End-to-end: untrusted TestClient with spoofed X-Forwarded-For records peer IP, not header
+    email = "spoof-xff-e2e@example.com"
+    admin.post("/api/admin/academy/grant", json={
+        "email": email, "product_code": PRODUCT, "send_email_invite": False}, headers=ADMIN)
+    c = _sign_in(email, headers={"x-forwarded-for": "203.0.113.250"})
+    assert c.get(f"/api/academy/course/{PRODUCT}").status_code == 200
+    d = _detail(admin, email)
+    assert d["devices"][0]["ip"] == "testclient"
 
 
 def test_simulator_sessions_and_refusals_are_recorded(admin, course):

@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import rate_limit
 from .models import LearnerActivity, LearnerVisit
 
 log = logging.getLogger(__name__)
@@ -41,11 +43,34 @@ def aware(dt: datetime | None) -> datetime | None:
     return dt
 
 
-def client_ip(headers: Any, fallback: str = "") -> str:
-    fwd = (headers.get("x-forwarded-for") or "") if headers is not None else ""
-    if fwd:
-        return fwd.split(",")[0].strip()[:64]
-    return (fallback or "")[:64]
+class _HeaderShim:
+    def __init__(self, headers: Any) -> None:
+        self._headers = headers
+
+    def get(self, key: str, default: str | None = None) -> str | None:
+        if self._headers is None:
+            return default
+        return self._headers.get(key, default)
+
+    def getlist(self, key: str) -> list[str]:
+        if self._headers is None:
+            return []
+        if hasattr(self._headers, "getlist"):
+            return list(self._headers.getlist(key))
+        val = self._headers.get(key)
+        return [val] if val else []
+
+
+def client_ip(request_or_headers: Any, fallback: str = "") -> str:
+    if request_or_headers is not None and hasattr(request_or_headers, "headers"):
+        return rate_limit.client_ip(request_or_headers)[:64]
+    if request_or_headers is None and not fallback:
+        return ""
+    fake_req = SimpleNamespace(
+        client=SimpleNamespace(host=fallback) if fallback else None,
+        headers=_HeaderShim(request_or_headers),
+    )
+    return rate_limit.client_ip(fake_req)[:64]
 
 
 def _open_visit(db: Session, learner_id: int, device_id: str, now: datetime) -> LearnerVisit | None:
@@ -153,8 +178,7 @@ def record(
             if device_id is None:
                 device_id = request_device(request)
             if ip is None:
-                host = request.client.host if getattr(request, "client", None) else ""
-                ip = client_ip(request.headers, host)
+                ip = client_ip(request)
             if user_agent is None:
                 user_agent = request.headers.get("user-agent", "")
         device_id = (device_id or "")[:32]
@@ -237,10 +261,9 @@ def add_time_on_lesson(
         device_id = request_device(request)
         visit_row = _open_visit(db, learner_id, device_id, now) if device_id else None
         if visit_row is None:
-            host = request.client.host if getattr(request, "client", None) else ""
             visit_row = touch_visit(
                 db, learner_id, device_id,
-                ip=client_ip(request.headers, host),
+                ip=client_ip(request),
                 user_agent=request.headers.get("user-agent", ""), now=now,
             )
         row = db.execute(

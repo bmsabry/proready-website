@@ -27,7 +27,7 @@ from fastapi import Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import activity
+from . import activity, rate_limit
 from .models import Learner, LearnerDevice, LearnerOverlapEvent
 
 log = logging.getLogger(__name__)
@@ -45,10 +45,7 @@ OVERLAP_DEDUP = timedelta(minutes=30)
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        return fwd.split(",")[0].strip()[:64]
-    return (request.client.host if request.client else "")[:64]
+    return rate_limit.client_ip(request)[:64]
 
 
 def _aware(dt: datetime | None) -> datetime | None:
