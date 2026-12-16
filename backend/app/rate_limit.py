@@ -149,7 +149,11 @@ def client_ip(request: Request) -> str:
     if not _is_trusted_proxy(peer_ip, settings):
         return peer_ip or peer_raw.strip() or "unknown"
 
-    xff_headers = request.headers.getlist("x-forwarded-for")
+    if hasattr(request.headers, "getlist"):
+        xff_headers = request.headers.getlist("x-forwarded-for")
+    else:
+        raw_xff = request.headers.get("x-forwarded-for")
+        xff_headers = [raw_xff] if raw_xff else []
     xff = ",".join(xff_headers) if xff_headers else ""
     if getattr(settings, "TRUST_CF_CONNECTING_IP", False):
         edge_hop = ""
@@ -177,6 +181,20 @@ def client_ip(request: Request) -> str:
 LOGIN_IP_LIMITER = _Window(20, 900)
 LOGIN_EMAIL_LIMITER = _Window(8, 900)
 _signup_limiter = _Window(15, 3600)
+SUPPORT_CONTACT_IP_LIMITER = _Window(15, 3600)
+REGISTER_IP_LIMITER = _Window(10, 3600)
+ACADEMY_LINK_IP_LIMITER = _Window(15, 900)
+ACADEMY_VERIFY_IP_LIMITER = _Window(30, 900)
+
+
+def enforce_window(window: _Window, key: str, detail: str) -> None:
+    """Enforce a sliding-window rate limit and return 429 with Retry-After."""
+    if not window.allow(key):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=detail,
+            headers={"Retry-After": str(window.seconds)},
+        )
 
 
 def check_signup_rate(request: Optional[Request]) -> None:
@@ -213,6 +231,10 @@ def reset_all() -> None:
     LOGIN_IP_LIMITER.reset()
     LOGIN_EMAIL_LIMITER.reset()
     _signup_limiter.reset()
+    SUPPORT_CONTACT_IP_LIMITER.reset()
+    REGISTER_IP_LIMITER.reset()
+    ACADEMY_LINK_IP_LIMITER.reset()
+    ACADEMY_VERIFY_IP_LIMITER.reset()
 
 
 def reset_login_rate_limits() -> None:

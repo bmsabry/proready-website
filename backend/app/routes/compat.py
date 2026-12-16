@@ -338,6 +338,16 @@ def signup(body: SignupRequest, request: Request, db: Session = Depends(get_db))
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This address signs in by email link. Use 'Email me a link' instead.",
         )
+    if learner is not None and learner.is_staff:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This address signs in by email link. Use 'Email me a link' instead.",
+        )
+    if learner is not None and learner.status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account cannot be claimed here.",
+        )
     # A row that already carries access belongs to someone who paid. Letting a
     # stranger "sign up" on that email would hand them the course.
     if learner is not None and svc.any_active_enrollment(db, learner):
@@ -372,7 +382,12 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)) -
     # (rather than "invalid password") is what gets them into the modules
     # without a support email; the address already carries access, so saying
     # so reveals nothing the signup refusal above does not.
-    if learner is not None and not learner.password_hash and svc.any_active_enrollment(db, learner):
+    if (
+        learner is not None
+        and learner.status == "active"
+        and not learner.password_hash
+        and svc.any_active_enrollment(db, learner)
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=_recovery_hint("This email has course access but no password yet."),

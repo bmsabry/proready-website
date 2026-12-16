@@ -99,7 +99,18 @@ def any_active_enrollment(db: Session, learner: Learner | None) -> bool:
         expires = _aware(row.expires_at)
         if expires is None or expires > now:
             return True
-    return False
+    has_grant = (
+        db.execute(
+            select(ModuleGrant.id)
+            .where(
+                ModuleGrant.learner_id == learner.id,
+                ModuleGrant.status == "active",
+            )
+            .limit(1)
+        ).first()
+        is not None
+    )
+    return has_grant
 
 
 def settlement_ok(db: Session, row: Enrollment) -> bool:

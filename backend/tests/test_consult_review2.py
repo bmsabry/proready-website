@@ -1337,7 +1337,10 @@ def test_n7_only_an_address_is_taken_as_the_visitors_address(cf, forwarded, expe
 
     assert consult_routes._ip(Request()) == expected
     Request.client = type("C", (), {"host": "192.0.2.200"})()
-    assert consult_routes._ip(Request()) == (expected or "192.0.2.200")   # otherwise the socket's own address
+    assert consult_routes._ip(Request()) == "192.0.2.200"   # untrusted external peer ignores spoofed headers
+    Request.client = type("C", (), {"host": "127.0.0.1"})()
+    Request.headers = {"x-forwarded-for": "198.51.100.9, 10.0.0.1"}
+    assert consult_routes._ip(Request()) == "198.51.100.9"  # trusted internal proxy honors XFF
 
 
 def test_n7_text_that_is_not_an_address_does_not_open_a_new_allowance_per_request(client, env):

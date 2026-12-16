@@ -340,12 +340,15 @@ def activate_license(
                 ),
             )
 
+    token_out: dict[str, Any] = {}
     ok, reason, used_seats = activate_machine_seat(
         db,
         lic,
         machine_id=body.machine_id,
         machine_name=body.machine_name,
         app_version=body.app_version,
+        build_epoch=body.build_epoch,
+        token_out=token_out,
     )
     if not ok:
         if reason == "revoked":
@@ -361,6 +364,15 @@ def activate_license(
                     "Billing Portal or purchase a new plan."
                 ),
             )
+        if reason == "updates_expired":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "This Pro3DWorks build was released after this Perpetual license's "
+                    "updates cutoff. Install a build within your updates window or "
+                    "renew updates to activate."
+                ),
+            )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
@@ -371,8 +383,9 @@ def activate_license(
             ),
         )
 
-    token = issue_license_token(
-        lic,
+    locked_lic = token_out.get("lic") or lic
+    token = token_out.get("token") or issue_license_token(
+        locked_lic,
         machine_id=body.machine_id.strip().lower(),
         online_perpetual=True,
     )
@@ -382,8 +395,8 @@ def activate_license(
         "token": token,
         "entitled": True,
         "seats_used": used_seats,
-        "max_seats": lic.max_seats,
-        "license": _license_summary(lic, used_seats),
+        "max_seats": locked_lic.max_seats,
+        "license": _license_summary(locked_lic, used_seats),
     }
 
 
@@ -753,10 +766,10 @@ def create_billing_portal(
 
 
 def _run_software_stripe_webhook(
-    app_obj: Any, event_type: str, obj: dict
+    app_obj: Any, event_type: str, obj: dict, event_id: str = ""
 ) -> bool:
     with checkout_routes._webhook_db_session(app_obj) as db:
-        return handle_software_stripe_event(db, event_type, obj)
+        return handle_software_stripe_event(db, event_type, obj, event_id=event_id)
 
 
 _run_software_stripe_webhook.__name__ = "handle_software_stripe_event"
@@ -790,6 +803,7 @@ async def software_stripe_webhook(
         request.app,
         event["type"],
         dict(event["data"]["object"]),
+        str(event.get("id") or ""),
     )
     return {"received": True, "handled": handled}
 

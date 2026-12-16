@@ -39,9 +39,11 @@ from __future__ import annotations
 
 import json
 import logging
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
 from datetime import timedelta
+from urllib.parse import quote as url_quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
@@ -54,10 +56,16 @@ from .. import asset_lock as lock
 from .. import learner_requests as lr
 from .. import integrity_alerts as alerts
 from .. import provenance as prov
+from .. import rate_limit
 from ..config import get_settings
 from ..db import get_db
 from ..device_tracking import DEVICE_COOKIE_NAME, track_device
 from ..emailer import login_link_html, send_email
+from ..rate_limit import (
+    ACADEMY_LINK_IP_LIMITER,
+    ACADEMY_VERIFY_IP_LIMITER,
+    enforce_window,
+)
 from ..learner_auth import (
     clear_learner_cookie,
     consume_login_token,
@@ -292,6 +300,11 @@ def request_link(body: RequestLinkIn, request: Request, db: Session = Depends(ge
     which emails have accounts would leak the customer list to anyone with
     a browser, and the endpoint is unauthenticated by nature.
     """
+    enforce_window(
+        ACADEMY_LINK_IP_LIMITER,
+        rate_limit.client_ip(request),
+        "Too many sign-in link requests in a short time. Please wait a few minutes and try again.",
+    )
     if body.website.strip():  # honeypot tripped
         return OkOut()
 
@@ -353,6 +366,11 @@ def verify(
     response: Response,
     db: Session = Depends(get_db),
 ) -> dict:
+    enforce_window(
+        ACADEMY_VERIFY_IP_LIMITER,
+        rate_limit.client_ip(request),
+        "Too many sign-in verification attempts in a short time. Please wait a few minutes and try again.",
+    )
     result = consume_login_token(db, body.token)
     if result is None:
         raise HTTPException(
@@ -1170,8 +1188,9 @@ def lesson_asset(
     else:
         # A workbook or handout downloads; give it its real name so the file
         # on the learner's disk is "…calculator.xlsx", not "14".
-        fname = (blob.filename or path[len("blob:"):]).replace('"', "")
-        headers["Content-Disposition"] = f'attachment; filename="{fname}"'
+        headers["Content-Disposition"] = _safe_content_disposition(
+            blob.filename or path[len("blob:"):]
+        )
 
     log.info("Asset %s served to %s", path, learner.email)
     return _carry_cookies(
@@ -1179,16 +1198,38 @@ def lesson_asset(
     )
 
 
+def _safe_content_disposition(raw_name: str, fallback: str = "download") -> str:
+    """Build a safe attachment Content-Disposition header without header/path injection."""
+    cleaned = "".join(
+        ch for ch in (raw_name or "").strip()
+        if ord(ch) >= 32 and ord(ch) != 127 and ch not in ('"', "\\", "/")
+    ).strip()
+    if not cleaned or all(ch == "." for ch in cleaned):
+        cleaned = "".join(
+            ch for ch in (fallback or "download").strip()
+            if ord(ch) >= 32 and ord(ch) != 127 and ch not in ('"', "\\", "/")
+        ).strip() or "download"
+    if cleaned.isascii():
+        return f'attachment; filename="{cleaned}"'
+    ascii_fallback = (
+        unicodedata.normalize("NFKD", cleaned)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .strip()
+    )
+    if not ascii_fallback or ascii_fallback.startswith("."):
+        ascii_fallback = f"download{ascii_fallback}" if ascii_fallback.startswith(".") else "download"
+    encoded = url_quote(cleaned.encode("utf-8"), safe="-._~")
+    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
+
+
 # -----------------------------------------------------------------------------
 # Provenance — stamp every copy, and listen for the ones that call home
 # -----------------------------------------------------------------------------
 
 def _client_ip(request: Request) -> str:
-    """Caller's IP as seen through Render's proxy."""
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        return fwd.split(",")[0].strip()[:64]
-    return (request.client.host if request.client else "")[:64]
+    """Caller's IP via trusted-proxy extraction."""
+    return rate_limit.client_ip(request)[:64]
 
 
 def _beacon_url(request: Request) -> str:

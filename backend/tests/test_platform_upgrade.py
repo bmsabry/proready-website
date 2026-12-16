@@ -110,7 +110,7 @@ def test_public_software_list_has_seeded_pro3dworks(client, monkeypatch):
     row = next(p for p in products if p["slug"] == "pro3dworks")
     assert set(row) == {"slug", "name", "blurb", "latest_version", "download_count", "asset_path"}
     assert row["name"] == "Pro3DWorks"
-    assert row["latest_version"] == "3.2.13"
+    assert row["latest_version"] == "3.2.14"
     assert row["download_count"] == 0
 
 
@@ -137,7 +137,8 @@ def test_pro3dworks_version_manifest_matches_seeded_latest_version():
         assert manifest["latest"] == seeded.latest_version
         assert manifest["version"] == seeded.latest_version
         assert seeded_installer.latest_version == seeded.latest_version
-        assert f"v{manifest['latest']}/" in manifest["nativeKitUrl"]
+        assert manifest["latestVersion"] == seeded.latest_version
+        assert manifest["nativeKitUrl"] == "https://www.proreadyengineer.com/download/pro3dworks-native-kit"
     finally:
         db.close()
 

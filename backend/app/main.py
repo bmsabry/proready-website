@@ -7,7 +7,7 @@ import os
 from contextlib import asynccontextmanager
 from datetime import date
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, select, text
 
@@ -474,13 +474,13 @@ def _seed_software_products() -> None:
                 slug="pro3dworks",
                 name="Pro3DWorks",
                 asset_path="/downloads/Pro3DWorks-Setup-x64.exe",
-                latest_version="3.2.13",
+                latest_version="3.2.14",
             ),
             SoftwareProduct(
                 slug="pro3dworks-installer",
                 name="Pro3DWorks Desktop Installer (Windows x64)",
                 asset_path="/downloads/Pro3DWorks-Setup-x64.exe",
-                latest_version="3.2.13",
+                latest_version="3.2.14",
             ),
         ]
         added = 0
@@ -527,8 +527,36 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
+_NO_STORE_EXACT = frozenset({"/api/academy/me"})
+_NO_STORE_PREFIXES = (
+    "/api/admin/",
+    "/api/academy/auth/",
+    "/auth/",
+    "/api/software/",
+)
+
+
+def _is_sensitive_no_store_path(method: str, path: str) -> bool:
+    if method == "GET" and path == "/api/software/plans":
+        return False
+    return path in _NO_STORE_EXACT or path.startswith(_NO_STORE_PREFIXES)
+
+
+def _install_no_store_headers(application: FastAPI) -> None:
+    @application.middleware("http")
+    async def _no_store_sensitive_responses(request: Request, call_next):  # noqa: ANN001
+        response = await call_next(request)
+        if _is_sensitive_no_store_path(request.method, request.url.path):
+            cc = response.headers.get("Cache-Control", "")
+            if "no-store" not in cc.lower():
+                response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+        return response
+
+
 # Cross-site request protection for the cookie sessions (see origin_guard.py).
 install_origin_guard(app)
+_install_no_store_headers(app)
 # Signed tokens that travel in a URL are kept out of the access log.
 install_access_log_filter()
 

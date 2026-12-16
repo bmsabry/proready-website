@@ -40,7 +40,7 @@ from sqlalchemy import case, desc, func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from .. import consult
+from .. import consult, rate_limit
 from .. import consult_invites as invites
 from .. import support_service as svc
 from ..config import get_settings
@@ -48,6 +48,7 @@ from ..db import SessionLocal, get_db
 from ..deps import require_admin
 from .delivery import verify_signature
 from ..learner_auth import require_learner
+from ..rate_limit import SUPPORT_CONTACT_IP_LIMITER, enforce_window
 from ..models import (
     AISettings,
     Learner,
@@ -248,12 +249,8 @@ def _create_ticket(
 
 
 def _request_meta(request: Request) -> dict:
-    fwd = request.headers.get("x-forwarded-for", "")
-    ip = fwd.split(",")[0].strip() if fwd else (
-        request.client.host if request.client else ""
-    )
     return {
-        "ip": ip,
+        "ip": rate_limit.client_ip(request)[:64],
         "ua": request.headers.get("user-agent", "")[:400],
         "referer": request.headers.get("referer", "")[:400],
     }
@@ -267,6 +264,11 @@ def contact(
     db: Session = Depends(get_db),
 ) -> ContactOut:
     """The public website contact form. Creates a ticket and triages it."""
+    enforce_window(
+        SUPPORT_CONTACT_IP_LIMITER,
+        rate_limit.client_ip(request),
+        "Too many support requests in a short time. Please wait a few minutes and try again.",
+    )
     if payload.website.strip():
         # Honeypot tripped. Look exactly like success.
         return ContactOut(ref="00000000", message="Thanks — your message has been sent.")

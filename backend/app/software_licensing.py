@@ -42,7 +42,13 @@ from .emailer import (
     software_payment_failed_html,
     software_trial_welcome_html,
 )
-from .models import SoftwareActivation, SoftwareLicense, SoftwarePayment, SoftwareTrial
+from .models import (
+    SoftwareActivation,
+    SoftwareLicense,
+    SoftwarePayment,
+    SoftwareTrial,
+    SoftwareWebhookEvent,
+)
 
 log = logging.getLogger(__name__)
 
@@ -559,13 +565,29 @@ def _reuse_activation_seat(
     machine_name: str,
     app_version: str,
     used_seats: int,
+    lic: Optional[SoftwareLicense] = None,
+    token_out: Optional[dict[str, Any]] = None,
 ) -> tuple[bool, str, int]:
     seat.last_seen_at = now
     if machine_name.strip():
         seat.machine_name = machine_name.strip()[:200]
     if app_version.strip():
         seat.app_version = app_version.strip()[:32]
-    db.commit()
+    db.flush()
+    if token_out is not None and lic is not None:
+        token_out["token"] = issue_license_token(
+            lic,
+            machine_id=seat.machine_id,
+            online_perpetual=True,
+        )
+        token_out["lic"] = lic
+    prev_expire = db.expire_on_commit
+    if token_out is not None:
+        db.expire_on_commit = False
+    try:
+        db.commit()
+    finally:
+        db.expire_on_commit = prev_expire
     return True, "reused", used_seats
 
 
@@ -692,6 +714,8 @@ def activate_machine_seat(
     machine_id: str,
     machine_name: str = "",
     app_version: str = "",
+    build_epoch: Optional[int] = None,
+    token_out: Optional[dict[str, Any]] = None,
 ) -> tuple[bool, str, int]:
     """Attach `machine_id` to `lic` if within `max_seats`. Returns (ok, reason, used_seats)."""
     clean_machine = machine_id.strip().lower()
@@ -706,6 +730,14 @@ def activate_machine_seat(
             return False, "revoked", 0
         if not _is_license_entitled(lic, now=now):
             return False, "inactive", 0
+        if (
+            build_epoch is not None
+            and lic.plan == "perpetual"
+            and lic.updates_until is not None
+        ):
+            updates_dt = _ensure_utc(lic.updates_until)
+            if updates_dt is not None and build_epoch > int(updates_dt.timestamp()):
+                return False, "updates_expired", 0
 
         active_rows = db.execute(
             select(SoftwareActivation).where(
@@ -723,6 +755,8 @@ def activate_machine_seat(
                 machine_name=machine_name,
                 app_version=app_version,
                 used_seats=len(active_rows),
+                lic=lic,
+                token_out=token_out,
             )
 
         if len(active_rows) >= int(lic.max_seats or 1):
@@ -739,7 +773,22 @@ def activate_machine_seat(
             )
         )
         try:
-            db.commit()
+            if token_out is not None:
+                db.flush()
+                token_out["token"] = issue_license_token(
+                    lic,
+                    machine_id=clean_machine,
+                    online_perpetual=True,
+                )
+                token_out["lic"] = lic
+                prev_expire = db.expire_on_commit
+                db.expire_on_commit = False
+                try:
+                    db.commit()
+                finally:
+                    db.expire_on_commit = prev_expire
+            else:
+                db.commit()
         except IntegrityError:
             db.rollback()
             active_after = db.execute(
@@ -759,6 +808,8 @@ def activate_machine_seat(
                     machine_name=machine_name,
                     app_version=app_version,
                     used_seats=len(active_after),
+                    lic=lic,
+                    token_out=token_out,
                 )
             if len(active_after) >= int(lic.max_seats or 1):
                 return False, "seat_limit", len(active_after)
@@ -1282,8 +1333,57 @@ def _clamp_canceled_period_end(
         lic.current_period_end = clamp_to
 
 
+def _extract_invoice_period_end(obj: dict[str, Any]) -> Optional[datetime]:
+    """Return the maximum period.end across all invoice line items, or None."""
+    lines = (obj.get("lines") or {}).get("data") or []
+    max_ts: Optional[float] = None
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        ts = (line.get("period") or {}).get("end")
+        if isinstance(ts, (int, float)) and ts > 0:
+            if max_ts is None or float(ts) > max_ts:
+                max_ts = float(ts)
+    if max_ts is None:
+        return None
+    return datetime.fromtimestamp(max_ts, tz=timezone.utc)
+
+
+def _webhook_event_seen(db: Session, event_id: str) -> bool:
+    if not event_id:
+        return False
+    return (
+        db.execute(
+            select(SoftwareWebhookEvent.event_id).where(
+                SoftwareWebhookEvent.event_id == event_id
+            )
+        ).scalar_one_or_none()
+        is not None
+    )
+
+
+def _record_webhook_event_commit(
+    db: Session, event_id: str, event_type: str
+) -> bool:
+    if not event_id:
+        return True
+    if _webhook_event_seen(db, event_id):
+        return False
+    db.add(
+        SoftwareWebhookEvent(
+            event_id=event_id[:128], event_type=event_type[:64]
+        )
+    )
+    try:
+        db.commit()
+        return True
+    except IntegrityError:
+        db.rollback()
+        return False
+
+
 def handle_software_stripe_event(
-    db: Session, event_type: str, obj: dict[str, Any]
+    db: Session, event_type: str, obj: dict[str, Any], *, event_id: str = ""
 ) -> bool:
     """Process software-license Stripe webhook events.
 
@@ -1292,6 +1392,9 @@ def handle_software_stripe_event(
     """
     settings = get_settings()
     meta = obj.get("metadata") or {}
+    clean_event_id = str(event_id or "").strip()[:128]
+    if clean_event_id and _webhook_event_seen(db, clean_event_id):
+        return True
 
     if event_type == "checkout.session.completed" and meta.get("kind") == "software_license":
         pay_status = str(obj.get("payment_status") or "").lower()
@@ -1299,10 +1402,12 @@ def handle_software_stripe_event(
             fulfill_software_checkout(db, obj)
         else:
             log.info("Software checkout %s completed unpaid (%s); waiting for async success", obj.get("id"), pay_status)
+        _record_webhook_event_commit(db, clean_event_id, event_type)
         return True
 
     if event_type == "checkout.session.async_payment_succeeded" and meta.get("kind") == "software_license":
         fulfill_software_checkout(db, obj)
+        _record_webhook_event_commit(db, clean_event_id, event_type)
         return True
 
     if event_type == "checkout.session.async_payment_failed" and meta.get("kind") == "software_license":
@@ -1312,9 +1417,21 @@ def handle_software_stripe_event(
         ).scalar_one_or_none()
         if lic_id is not None:
             with lock_license_row(db, lic_id) as lic:
+                if clean_event_id and _webhook_event_seen(db, clean_event_id):
+                    return True
                 if lic is not None and lic.status != "revoked":
                     lic.status = "revoked"
+                if clean_event_id:
+                    db.add(SoftwareWebhookEvent(event_id=clean_event_id, event_type=event_type[:64]))
+                try:
                     db.commit()
+                except IntegrityError:
+                    db.rollback()
+                    if clean_event_id and _webhook_event_seen(db, clean_event_id):
+                        return True
+                    raise
+        else:
+            _record_webhook_event_commit(db, clean_event_id, event_type)
         return True
 
     if event_type in ("invoice.paid", "invoice.payment_failed"):
@@ -1332,6 +1449,8 @@ def handle_software_stripe_event(
         with lock_license_row(db, lic_id) as lic:
             if lic is None:
                 return False
+            if clean_event_id and _webhook_event_seen(db, clean_event_id):
+                return True
             if lic.status in ("revoked", "canceled"):
                 log.info(
                     "Ignoring %s for %s software license %s (sub %s)",
@@ -1340,16 +1459,16 @@ def handle_software_stripe_event(
                     mask_license_key(lic.license_key),
                     sub_id,
                 )
+                _record_webhook_event_commit(db, clean_event_id, event_type)
                 return True
             if event_type == "invoice.paid":
                 lic.status = "active"
-                period_ts = None
-                lines = ((obj.get("lines") or {}).get("data") or [])
-                if lines and isinstance(lines[0], dict):
-                    period_ts = (lines[0].get("period") or {}).get("end")
-                if isinstance(period_ts, (int, float)) and period_ts > 0:
-                    lic.current_period_end = datetime.fromtimestamp(float(period_ts), tz=timezone.utc)
-                else:
+                existing_end = _ensure_utc(lic.current_period_end)
+                new_end = _extract_invoice_period_end(obj)
+                if new_end is not None:
+                    if existing_end is None or new_end > existing_end:
+                        lic.current_period_end = new_end
+                elif existing_end is None:
                     lic.current_period_end = _plan_period_fallback(lic.plan, datetime.now(timezone.utc))
                 pi = _extract_invoice_payment_intent(obj)
                 if pi:
@@ -1363,18 +1482,52 @@ def handle_software_stripe_event(
                     subscription_id=sub_id,
                     customer_id=lic.stripe_customer_id,
                 )
-                db.commit()
+                if clean_event_id:
+                    db.add(SoftwareWebhookEvent(event_id=clean_event_id, event_type=event_type[:64]))
+                try:
+                    db.commit()
+                except IntegrityError:
+                    db.rollback()
+                    if clean_event_id and _webhook_event_seen(db, clean_event_id):
+                        return True
+                    raise
             else:
+                existing_end = _ensure_utc(lic.current_period_end)
+                inv_period_end = _extract_invoice_period_end(obj)
+                if (
+                    inv_period_end is not None
+                    and existing_end is not None
+                    and inv_period_end <= existing_end
+                    and lic.status == "active"
+                ):
+                    log.info(
+                        "Ignoring stale invoice.payment_failed for %s (inv_end=%s <= cur_end=%s)",
+                        mask_license_key(lic.license_key),
+                        inv_period_end.isoformat(),
+                        existing_end.isoformat(),
+                    )
+                    _record_webhook_event_commit(db, clean_event_id, event_type)
+                    return True
+                was_past_due = lic.status == "past_due"
                 lic.status = "past_due"
-                db.commit()
-                plan_info = PLAN_CATALOG.get(lic.plan, {"label": lic.plan})
-                notify_failed_payload = {
-                    "to": lic.email,
-                    "full_name": lic.full_name,
-                    "plan_label": plan_info["label"],
-                    "license_key": lic.license_key,
-                    "product": lic.product,
-                }
+                if clean_event_id:
+                    db.add(SoftwareWebhookEvent(event_id=clean_event_id, event_type=event_type[:64]))
+                try:
+                    db.commit()
+                except IntegrityError:
+                    db.rollback()
+                    if clean_event_id and _webhook_event_seen(db, clean_event_id):
+                        return True
+                    raise
+                if not was_past_due:
+                    plan_info = PLAN_CATALOG.get(lic.plan, {"label": lic.plan})
+                    notify_failed_payload = {
+                        "to": lic.email,
+                        "full_name": lic.full_name,
+                        "plan_label": plan_info["label"],
+                        "license_key": lic.license_key,
+                        "product": lic.product,
+                    }
         if notify_failed_payload is not None:
             send_email(
                 to=notify_failed_payload["to"],
@@ -1408,6 +1561,8 @@ def handle_software_stripe_event(
         with lock_license_row(db, lic_id) as lic:
             if lic is None:
                 return False
+            if clean_event_id and _webhook_event_seen(db, clean_event_id):
+                return True
             if lic.status in ("revoked", "canceled"):
                 log.info(
                     "Ignoring %s for %s software license %s (sub %s)",
@@ -1416,6 +1571,7 @@ def handle_software_stripe_event(
                     mask_license_key(lic.license_key),
                     sub_id,
                 )
+                _record_webhook_event_commit(db, clean_event_id, event_type)
                 return True
             if event_type == "customer.subscription.deleted":
                 if lic.status != "revoked":
@@ -1444,7 +1600,15 @@ def handle_software_stripe_event(
                         lic.max_seats = int(PLAN_CATALOG[mapped_plan]["max_seats"])
                         lic.allow_offline_file = bool(PLAN_CATALOG[mapped_plan]["allow_offline_file"])
                 _reconcile_excess_seats(db, lic)
-            db.commit()
+            if clean_event_id:
+                db.add(SoftwareWebhookEvent(event_id=clean_event_id, event_type=event_type[:64]))
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                if clean_event_id and _webhook_event_seen(db, clean_event_id):
+                    return True
+                raise
         return True
 
     if event_type in ("charge.refunded", "charge.dispute.created"):
@@ -1560,9 +1724,22 @@ def handle_software_stripe_event(
                 with lock_license_row(db, cand.id) as locked_cand:
                     if locked_cand is None:
                         return False
+                    if clean_event_id and _webhook_event_seen(db, clean_event_id):
+                        return True
+                    revoked_now = False
                     if locked_cand.status != "revoked":
                         locked_cand.status = "revoked"
+                        revoked_now = True
+                    if clean_event_id:
+                        db.add(SoftwareWebhookEvent(event_id=clean_event_id, event_type=event_type[:64]))
+                    try:
                         db.commit()
+                    except IntegrityError:
+                        db.rollback()
+                        if clean_event_id and _webhook_event_seen(db, clean_event_id):
+                            return True
+                        raise
+                    if revoked_now:
                         log.info(
                             "Revoked software license %s (%s)",
                             mask_license_key(locked_cand.license_key),
@@ -1582,9 +1759,22 @@ def handle_software_stripe_event(
         with lock_license_row(db, lic.id) as locked_lic:
             if locked_lic is None:
                 return False
+            if clean_event_id and _webhook_event_seen(db, clean_event_id):
+                return True
+            revoked_now = False
             if locked_lic.status != "revoked":
                 locked_lic.status = "revoked"
+                revoked_now = True
+            if clean_event_id:
+                db.add(SoftwareWebhookEvent(event_id=clean_event_id, event_type=event_type[:64]))
+            try:
                 db.commit()
+            except IntegrityError:
+                db.rollback()
+                if clean_event_id and _webhook_event_seen(db, clean_event_id):
+                    return True
+                raise
+            if revoked_now:
                 log.info(
                     "Revoked software license %s (%s)",
                     mask_license_key(locked_lic.license_key),

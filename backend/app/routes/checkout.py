@@ -590,7 +590,7 @@ def _webhook_db_session(app_obj: Any) -> Iterator[Session]:
 
 
 def _process_stripe_webhook_event(
-    app_obj: Any, kind: str, obj: dict, created: Any
+    app_obj: Any, kind: str, obj: dict, created: Any, event_id: str = ""
 ) -> int:
     """Execute Stripe webhook DB work inside a single threadpool worker session.
 
@@ -645,7 +645,7 @@ def _process_stripe_webhook_event(
         ):
             from ..software_licensing import handle_software_stripe_event  # noqa: PLC0415
 
-            if handle_software_stripe_event(db, kind, dict(obj)):
+            if handle_software_stripe_event(db, kind, dict(obj), event_id=event_id):
                 return 0
 
         if kind == "checkout.session.completed" and _is_advanced_cert(obj):
@@ -744,9 +744,10 @@ async def stripe_webhook(
     kind = event["type"]
     obj = dict(event["data"]["object"])
     created = event["created"] if "created" in event else None
+    event_id = str(event.get("id") or "")
 
     booking_id = await run_in_threadpool(
-        _process_stripe_webhook_event, request.app, kind, obj, created
+        _process_stripe_webhook_event, request.app, kind, obj, created, event_id
     )
     if booking_id:
         from .. import consult  # noqa: PLC0415

@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .. import rate_limit
 from ..config import get_settings
 from ..db import get_db
 from ..emailer import (
@@ -30,6 +31,7 @@ from ..emailer import (
     send_email,
 )
 from ..models import Course, Registration
+from ..rate_limit import REGISTER_IP_LIMITER, enforce_window
 from ..schemas import RegisterIn, RegisterOut
 from ..seats import count_active
 
@@ -39,7 +41,12 @@ router = APIRouter(prefix="/api", tags=["public"])
 
 
 @router.post("/register", response_model=RegisterOut)
-def register(payload: RegisterIn, db: Session = Depends(get_db)) -> RegisterOut:
+def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db)) -> RegisterOut:
+    enforce_window(
+        REGISTER_IP_LIMITER,
+        rate_limit.client_ip(request),
+        "Too many registration attempts in a short time. Please wait a few minutes and try again.",
+    )
     settings = get_settings()
     course_code = (payload.course_code or settings.COURSE_CODE).strip()
 

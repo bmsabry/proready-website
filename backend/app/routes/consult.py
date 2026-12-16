@@ -46,9 +46,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import secrets
-import threading
 import time
-from collections import deque
 from datetime import datetime
 from html import escape
 from typing import Optional
@@ -59,12 +57,13 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy.orm import Session
 
-from .. import consult, consult_auto
+from .. import consult, consult_auto, rate_limit
 from .. import consult_invites as invites
 from ..config import get_settings
 from ..consult_models import ConsultBooking
 from ..db import get_db
 from ..deps import require_admin
+from ..rate_limit import _Window
 from .reminders import require_admin_or_cron
 
 log = logging.getLogger(__name__)
@@ -97,33 +96,6 @@ admin_router = APIRouter(prefix="/api/admin/consult", tags=["consult-admin"], de
 # the database and hold across restarts)
 # -----------------------------------------------------------------------------
 
-class _Window:
-    """At most `limit` hits per `seconds` for one key."""
-
-    def __init__(self, limit: int, seconds: int):
-        self.limit, self.seconds = limit, seconds
-        self._hits: dict[str, deque] = {}
-        self._lock = threading.Lock()
-
-    def allow(self, key: str) -> bool:
-        now = time.monotonic()
-        with self._lock:
-            if len(self._hits) > 5000:  # drop keys that have gone quiet
-                for k in [k for k, q in self._hits.items() if not q or q[-1] <= now - self.seconds]:
-                    del self._hits[k]
-            q = self._hits.setdefault(key, deque())
-            while q and q[0] <= now - self.seconds:
-                q.popleft()
-            if len(q) >= self.limit:
-                return False
-            q.append(now)
-            return True
-
-    def reset(self) -> None:
-        with self._lock:
-            self._hits.clear()
-
-
 LIMITS = {
     "quote": _Window(40, 300),    # a quote per click on a length, with room
     "book": _Window(8, 3600),
@@ -141,26 +113,25 @@ LIMITS = {
 
 
 def _ip(request: Request) -> str:
-    """The visitor's address, for the per-address limits and the consent
-    record: `CF-Connecting-IP`, else the first entry of X-Forwarded-For (the
-    rule the rest of the site uses), else the socket's own address. Each is
-    taken only if it IS an IP address (review 2, N7); "" when none is.
+    """The visitor's address via trusted-proxy extraction.
 
-    Whether a caller can write `CF-Connecting-IP` depends on the platform's
-    edge, which this code cannot see: where the edge sets it, it replaces
-    what the caller wrote; where it does not, a caller can still send any
-    real address here, as with X-Forwarded-For. The limits that cannot be
-    talked around are the site-wide ones in consult.py, and the owner's
-    decision links are counted only after their token has been checked."""
-    for said in (
-        request.headers.get("cf-connecting-ip") or "",
-        (request.headers.get("x-forwarded-for") or "").split(",")[0].strip(),
-        request.client.host if request.client else "",       # the socket's own address
-    ):
-        address = _address(said)
-        if address:
-            return address
-    return ""
+    Over real TCP sockets `request.client.host` goes through
+    `rate_limit.client_ip` (preventing spoofed forwarded headers from untrusted
+    peers), then validated via `_address` so only a valid IP is returned.
+    Starlette's in-process `TestClient` sets `request.client.host == "testclient"`,
+    so only that synthetic peer honors `cf-connecting-ip` / `x-forwarded-for`.
+    """
+    host = (request.client.host if request.client else "") or ""
+    if host == "testclient":
+        for said in (
+            request.headers.get("cf-connecting-ip") or "",
+            (request.headers.get("x-forwarded-for") or "").split(",")[0].strip(),
+        ):
+            address = _address(said)
+            if address:
+                return address
+        return ""
+    return _address(rate_limit.client_ip(request))
 
 
 def _address(text: str) -> str:

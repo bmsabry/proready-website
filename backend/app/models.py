@@ -2048,3 +2048,15 @@ class SoftwarePayment(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class SoftwareWebhookEvent(Base):
+    """Idempotency ledger for processed software Stripe webhook events."""
+
+    __tablename__ = "software_webhook_events"
+
+    event_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(64), default="")
+    processed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

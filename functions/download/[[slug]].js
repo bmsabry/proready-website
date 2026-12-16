@@ -25,14 +25,13 @@ const REGISTRY_TTL_SECONDS = 300;
 // wait on that. The aborted request still wakes the server for the retry.
 const REGISTRY_TIMEOUT_MS = 6000;
 
-const PRO3DWORKS_VERSION = '3.2.13';
+const PRO3DWORKS_VERSION = '3.2.14';
 
 // Safety net for API downtime. Registry entries win whenever it's reachable.
 const STATIC_ASSET_PATHS = {
   pro3dworks: '/downloads/Pro3DWorks-Setup-x64.exe',
   'pro3dworks-installer': '/downloads/Pro3DWorks-Setup-x64.exe',
-  'pro3dworks-native-kit':
-    `https://github.com/bmsabry/Pro3DWorks/releases/download/v${PRO3DWORKS_VERSION}/Pro3DWorks-v${PRO3DWORKS_VERSION}-Windows-Native-Kit.zip`,
+  'pro3dworks-native-kit': '/downloads/Pro3DWorks-Windows-Native-Kit.zip',
 };
 
 async function lookupAssetPath(slug, waitUntil) {
@@ -96,7 +95,6 @@ export async function onRequestGet(context) {
   if (!slug || parts.length > 1) return new Response('Not found', { status: 404 });
 
   let assetPath = null;
-  let fromStatic = false;
   try {
     assetPath = await lookupAssetPath(slug, waitUntil);
   } catch (e) {
@@ -107,7 +105,6 @@ export async function onRequestGet(context) {
     : null;
   if (!assetPath && staticPath) {
     assetPath = staticPath;
-    fromStatic = true;
   }
   if (!assetPath) return new Response('Not found', { status: 404 });
 
@@ -119,22 +116,13 @@ export async function onRequestGet(context) {
     return new Response('Invalid asset path', { status: 400 });
   }
 
-  const isCompiledStaticExternal =
-    fromStatic &&
-    assetPath === staticPath &&
-    assetUrl.protocol === 'https:' &&
-    assetUrl.origin === 'https://github.com' &&
-    assetUrl.pathname.startsWith('/bmsabry/Pro3DWorks/');
-
-  if (!isCompiledStaticExternal) {
-    if (
-      !isSafeSameOriginPath(assetPath) ||
-      assetUrl.origin !== requestUrl.origin ||
-      !assetUrl.pathname.startsWith('/downloads/') ||
-      assetUrl.pathname.split('/').includes('..')
-    ) {
-      return new Response('Invalid asset path', { status: 400 });
-    }
+  if (
+    !isSafeSameOriginPath(assetPath) ||
+    assetUrl.origin !== requestUrl.origin ||
+    !assetUrl.pathname.startsWith('/downloads/') ||
+    assetUrl.pathname.split('/').includes('..')
+  ) {
+    return new Response('Invalid asset path', { status: 400 });
   }
 
   waitUntil(
@@ -153,16 +141,6 @@ export async function onRequestGet(context) {
       }),
     }).catch(() => {})
   );
-
-  if (isCompiledStaticExternal) {
-    return new Response(null, {
-      status: 302,
-      headers: {
-        Location: assetUrl.toString(),
-        'Cache-Control': 'no-store',
-      },
-    });
-  }
 
   const filename = sanitizeFilename(assetUrl.pathname, slug);
   try {
