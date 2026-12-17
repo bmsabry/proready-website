@@ -295,10 +295,11 @@ def test_stripe_checkout_webhook_activation_renewal_and_portal(client, monkeypat
         assert old_claims is not None
         assert old_claims["status"] == "seat_deactivated"
 
-        # 6. Billing portal via license key returns URL directly; email sends message without leaking URL
+        # 6. Billing portal via license key and email both send portal link via email without leaking URL
         bp_key = c.post("/api/software/billing-portal", json={"license_key": lic_key})
         assert bp_key.status_code == 200
-        assert bp_key.json()["url"] == "https://billing.stripe.com/p/session_test_1"
+        assert bp_key.json()["sent"] is True
+        assert bp_key.json()["url"] is None
 
         bp_email = c.post("/api/software/billing-portal", json={"email": "unknown@example.com"})
         assert bp_email.status_code == 200

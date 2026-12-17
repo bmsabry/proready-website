@@ -27,7 +27,7 @@ from typing import Optional
 
 from fastapi import Cookie, Depends, HTTPException, Request, Response, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -164,24 +164,34 @@ def consume_login_token(db: Session, raw: str) -> tuple[Learner, str] | None:
     client — one generic failure keeps the endpoint from confirming which
     emails exist.
     """
-    row = db.execute(
-        select(LoginToken).where(LoginToken.token_hash == hash_login_token(raw))
-    ).scalar_one_or_none()
-    if row is None or row.used_at is not None:
+    now = datetime.now(timezone.utc)
+    token_hash = hash_login_token(raw)
+    res = db.execute(
+        update(LoginToken)
+        .where(
+            LoginToken.token_hash == token_hash,
+            LoginToken.used_at.is_(None),
+            LoginToken.expires_at >= now,
+        )
+        .values(used_at=now)
+    )
+    if res.rowcount != 1:
+        db.rollback()
         return None
 
-    expires_at = row.expires_at
-    if expires_at.tzinfo is None:  # SQLite round-trips naive datetimes
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    if expires_at < datetime.now(timezone.utc):
+    row = db.execute(
+        select(LoginToken).where(LoginToken.token_hash == token_hash)
+    ).scalar_one_or_none()
+    if row is None:
+        db.rollback()
         return None
 
     learner = db.get(Learner, row.learner_id)
     if learner is None or learner.status != "active":
+        db.rollback()
         return None
 
-    row.used_at = datetime.now(timezone.utc)
-    learner.last_login_at = datetime.now(timezone.utc)
+    learner.last_login_at = now
     db.commit()
     return learner, sanitize_next_path(row.next_path)
 

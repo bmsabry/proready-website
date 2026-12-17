@@ -1,8 +1,8 @@
 {
-  "version": "3.2.14",
-  "released": "2026-12-16",
-  "name": "Direct Native Kit download, SolidWorks & NX setup guidance, and CAD screening",
-  "summary": "Pro3DWorks v3.2.14 updates the standalone viewer and Windows desktop release with direct website Native Kit delivery, updated SolidWorks & NX setup guidance, and local CAD checks.",
+  "version": "3.2.15",
+  "released": "2026-12-17",
+  "name": "Security hardening, geometry fidelity, and Native Kit improvements",
+  "summary": "Pro3DWorks v3.2.15 hardens local bridge tokens, adds build_epoch checks, supports localized registry defaults, stamps NSIS CompanyName metadata, and improves Windows Native Kit ZIP packaging.",
   "highlights": [
     {
       "title": "Waterjet DXF & PDF screening preview",
@@ -23,14 +23,13 @@
   ],
   "notes": [
     "Pro tools — including native SolidWorks and Siemens NX decoding and multi-plane section analysis — run in the Windows desktop app with an active 15-day Pro trial or Pro/Shop/Perpetual licence; the downloaded HTML file runs the Free Basic tools (plus SolidWorks saved-display previews).",
+    "Windows desktop app: local bridge authentication tokens are scrubbed from the server environment and child translator processes, license refresh payloads include build_epoch for Perpetual update checks, and billing-portal requests handle emailed manage-license confirmations cleanly.",
+    "Windows desktop app: Group Policy registry parsing uses column-aware REG_* token matching and skips localized Windows default entries such as French (par défaut) and German (Standard); NSIS installers stamp CompanyName via nsis-hooks.nsh.",
     "Windows desktop app: only online-activated or online-refreshed tokens whose signed issue time matches the local clock may rebase the monotonic clock mark; offline .p3dwlic file imports (including non-expiring perpetual licences) preserve clock.dat without lowering it.",
-    "Windows desktop app: online shop_* and pro tokens with a signed recheck_after date enforce online re-validation and signed grace_until windows, and the licence status surfaces recheck_after and online_recheck_required directly.",
-    "Windows desktop app: release builds restrict P3DW_LICENSE_API_BASE overrides to https://proreadyengineer.com subdomains, enforce Windows registry camelCase/snake_case policy consistency, and respect Windows proxy settings and certificate stores.",
-    "Windows Native Kit: available from both GitHub Releases and the website download route; Setup-Native-Helper.ps1 invokes spaced launcher paths directly, directs Desktop wizard users to File -> Setup SolidWorks & NX Native Viewer... when a standalone .cmd launcher is absent, and .cmd launchers propagate child exit codes cleanly.",
-    "Windows Native Kit packaging and open CAD provider discovery resolve Windows PowerShell from System32 and use literal filesystem paths so directories with spaces or brackets work cleanly.",
+    "Windows Native Kit: packaged with forward-slash ZIP entries via .NET ZipFile for cross-platform extraction compatibility, published under both versioned and stable filenames, and updated with clearer Desktop vs Free Basic browser copy setup guidance.",
     "AI endpoints: requests do not follow redirects, plain http to another computer needs per-host confirmation, and image requests retry automatically only on 429, 503 or 529 replies.",
     "All CAD geometry, RFQ intake, CNC DFM, DXF screening, Release Review, PDF-to-DXF/DWG conversion and renders run on your computer; no model is uploaded.",
-    "Managed offline mode ('no_external_network') provides technical egress controls and is not a claim of organizational ISO/IEC 27001 certification or TISAX assessment.",
+    "Managed offline mode ('no_external_network') provides technical egress controls and is not a claim of organizational ISO/IEC 27001 assessment.",
     "OpenCascade / occt-import-js (LGPL-2.1) is shipped in separate relinkable desktop files alongside LICENSE.md and the third-party notices; see docs/SBOM.cdx.json."
   ]
 }

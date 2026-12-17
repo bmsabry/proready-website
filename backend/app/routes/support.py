@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import urllib.parse
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -48,7 +50,11 @@ from ..db import SessionLocal, get_db
 from ..deps import require_admin
 from .delivery import verify_signature
 from ..learner_auth import require_learner
-from ..rate_limit import SUPPORT_CONTACT_IP_LIMITER, enforce_window
+from ..rate_limit import (
+    SUPPORT_CONTACT_IP_LIMITER,
+    SUPPORT_INBOUND_WEBHOOK_IP_LIMITER,
+    enforce_window,
+)
 from ..models import (
     AISettings,
     Learner,
@@ -366,14 +372,18 @@ def _fetch_received_email(email_id: str) -> Optional[dict]:
     ticket still reaches the inbox. A dropped body is recoverable (the
     ref, sender and subject are all there); a dropped ticket is not.
     """
+    if not isinstance(email_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", email_id):
+        log.warning("[support] inbound body fetch skipped for invalid email_id %r", str(email_id)[:128])
+        return None
     key = (get_settings().RESEND_API_KEY or "").strip()
     if not key:
         log.warning("[support] cannot fetch inbound body: RESEND_API_KEY is unset")
         return None
+    encoded_id = urllib.parse.quote(email_id, safe="")
     try:
         with httpx.Client(timeout=15.0) as client:
             resp = client.get(
-                f"https://api.resend.com/emails/receiving/{email_id}",
+                f"https://api.resend.com/emails/receiving/{encoded_id}",
                 headers={"Authorization": f"Bearer {key}"},
             )
     except httpx.HTTPError as e:
@@ -434,6 +444,11 @@ async def resend_inbound(
     Async only to read the request body; the handler is synchronous ORM
     work, so it runs in the threadpool rather than blocking the loop.
     """
+    enforce_window(
+        SUPPORT_INBOUND_WEBHOOK_IP_LIMITER,
+        rate_limit.client_ip(request),
+        "Too many inbound webhook requests in a short time.",
+    )
     raw = await request.body()
     # Signed by Resend (Svix) exactly like the delivery-events webhook. Checked
     # once the signing secret is configured; until then the endpoint behaves as

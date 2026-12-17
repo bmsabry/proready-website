@@ -185,6 +185,7 @@ SUPPORT_CONTACT_IP_LIMITER = _Window(15, 3600)
 REGISTER_IP_LIMITER = _Window(10, 3600)
 ACADEMY_LINK_IP_LIMITER = _Window(15, 900)
 ACADEMY_VERIFY_IP_LIMITER = _Window(30, 900)
+SUPPORT_INBOUND_WEBHOOK_IP_LIMITER = _Window(120, 60)
 
 
 def enforce_window(window: _Window, key: str, detail: str) -> None:
@@ -235,6 +236,7 @@ def reset_all() -> None:
     REGISTER_IP_LIMITER.reset()
     ACADEMY_LINK_IP_LIMITER.reset()
     ACADEMY_VERIFY_IP_LIMITER.reset()
+    SUPPORT_INBOUND_WEBHOOK_IP_LIMITER.reset()
 
 
 def reset_login_rate_limits() -> None:

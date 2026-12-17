@@ -1,10 +1,8 @@
 """Consulting calls: what the second independent review found (N1 to N7 and
 the lower ones), each as a test that failed before its fix.
 
-The review is /home/claude/briefs/REVIEW_VERIFY.md; the lead's decision for
-each item is in /home/claude/briefs/REVIEW2_BRIEF.md. Where a test is the
-reviewer's own proof, its docstring says so. Stripe, Google and email are
-the suite's fakes; nothing here reaches a network.
+Where a test is the reviewer's own proof, its docstring says so. Stripe, Google
+and email are the suite's fakes; nothing here reaches a network.
 
 The stress test runs CONSULT_STRESS_ROUNDS rounds (default 20; the acceptance
 run used 300 on Postgres).

@@ -400,6 +400,7 @@ def _run_column_migrations() -> None:
     _ensure_column("chat_settings", "last_purge_at", "TIMESTAMP WITH TIME ZONE")
     _ensure_column("chat_conversations", "admin_test", "BOOLEAN NOT NULL DEFAULT FALSE")
     _ensure_column("chat_conversations", "admin_email", "VARCHAR(320) NOT NULL DEFAULT ''")
+    _ensure_column("software_licenses", "last_stripe_event_created", "INTEGER")
 
 
 _run_column_migrations()
@@ -474,13 +475,19 @@ def _seed_software_products() -> None:
                 slug="pro3dworks",
                 name="Pro3DWorks",
                 asset_path="/downloads/Pro3DWorks-Setup-x64.exe",
-                latest_version="3.2.14",
+                latest_version="3.2.15",
             ),
             SoftwareProduct(
                 slug="pro3dworks-installer",
                 name="Pro3DWorks Desktop Installer (Windows x64)",
                 asset_path="/downloads/Pro3DWorks-Setup-x64.exe",
-                latest_version="3.2.14",
+                latest_version="3.2.15",
+            ),
+            SoftwareProduct(
+                slug="pro3dworks-native-kit",
+                name="Pro3DWorks Windows Native Kit",
+                asset_path="/downloads/Pro3DWorks-Windows-Native-Kit.zip",
+                latest_version="3.2.15",
             ),
         ]
         added = 0
@@ -533,6 +540,14 @@ _NO_STORE_PREFIXES = (
     "/api/academy/auth/",
     "/auth/",
     "/api/software/",
+    "/learning/",
+    "/api/academy/checkout/",
+    "/api/academy/offer/",
+    "/api/academy/my-courses",
+    "/api/academy/course/",
+    "/api/academy/certification/",
+    "/api/academy/advanced/",
+    "/api/consult/free/",
 )
 
 
@@ -542,15 +557,32 @@ def _is_sensitive_no_store_path(method: str, path: str) -> bool:
     return path in _NO_STORE_EXACT or path.startswith(_NO_STORE_PREFIXES)
 
 
+def _request_carries_auth(request: Request) -> bool:
+    if request.headers.get("authorization"):
+        return True
+    cookies = request.cookies
+    return bool(cookies.get("admin_session") or cookies.get("learner_session"))
+
+
 def _install_no_store_headers(application: FastAPI) -> None:
     @application.middleware("http")
     async def _no_store_sensitive_responses(request: Request, call_next):  # noqa: ANN001
         response = await call_next(request)
-        if _is_sensitive_no_store_path(request.method, request.url.path):
+        path = request.url.path
+        if _is_sensitive_no_store_path(request.method, path) or _request_carries_auth(request):
             cc = response.headers.get("Cache-Control", "")
-            if "no-store" not in cc.lower():
-                response.headers["Cache-Control"] = "no-store"
-            response.headers["Pragma"] = "no-cache"
+            cc_lower = cc.lower()
+            is_private_slide_media = (
+                (
+                    path.startswith("/api/academy/slide-image/")
+                    or path.startswith("/api/academy/slide-video/")
+                )
+                and "private" in cc_lower
+            )
+            if not is_private_slide_media:
+                if "no-store" not in cc_lower:
+                    response.headers["Cache-Control"] = "no-store"
+                response.headers["Pragma"] = "no-cache"
         return response
 
 

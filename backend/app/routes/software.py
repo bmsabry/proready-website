@@ -269,7 +269,11 @@ def _live_version(slug: str, stored: str | None) -> str | None:
     cached = _live_version_cache.get(slug)
     if cached is not None and now - cached[0] < _LIVE_VERSION_TTL_SECONDS:
         return cached[1] or stored
-    manifest_slug = "pro3dworks" if slug == "pro3dworks-installer" else slug
+    manifest_slug = (
+        "pro3dworks"
+        if slug in ("pro3dworks-installer", "pro3dworks-native-kit")
+        else slug
+    )
     fetched: str | None = None
     try:
         import httpx

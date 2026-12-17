@@ -8,7 +8,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    paths: ["backend/**", "src/**", "package*.json", "tsconfig.json", ".github/workflows/ci.yml"]
+    paths: ["backend/**", "src/**", "functions/**", "public/**", "package*.json", "tsconfig.json", ".github/workflows/ci.yml"]
 
 jobs:
   backend-tests:

@@ -1,9 +1,8 @@
 """Consulting calls: the defects an independent review found, each as a test.
 
-Every test here was written from the reviewer's proof (see
-/home/claude/briefs/REVIEW_PAYMENTS.md; the finding's number is in the test's
-name) and failed on the code as it stood before the fix. Stripe, Google and
-email are the suite's fakes; nothing here reaches a network.
+Every test here was written from the reviewer's proof (the finding's number is
+in the test's name) and failed on the code as it stood before the fix. Stripe,
+Google and email are the suite's fakes; nothing here reaches a network.
 
 The stress test of finding 1 runs CONSULT_STRESS_ROUNDS rounds (default 20,
 to keep the suite quick; the acceptance run used 300 on SQLite and Postgres).

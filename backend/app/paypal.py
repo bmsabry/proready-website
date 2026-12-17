@@ -12,7 +12,9 @@ a bearer token.
 from __future__ import annotations
 
 import logging
+import re
 import time
+import urllib.parse
 from typing import Any, Optional
 
 import httpx
@@ -24,6 +26,15 @@ log = logging.getLogger(__name__)
 
 class PayPalError(RuntimeError):
     """Raised for any PayPal API failure (network, auth, non-2xx, bad shape)."""
+
+
+_ORDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _validate_order_id(order_id: str) -> str:
+    if not isinstance(order_id, str) or not _ORDER_ID_RE.fullmatch(order_id):
+        raise ValueError("Invalid PayPal order_id")
+    return order_id
 
 
 # Module-level token cache: {"access_token": str, "expires_at": epoch_seconds}.
@@ -114,14 +125,18 @@ def create_order(
 
 def capture_order(order_id: str) -> dict:
     """Capture an approved order. Raises unless the result is COMPLETED."""
-    data = _request("POST", f"/v2/checkout/orders/{order_id}/capture", {})
+    valid_id = _validate_order_id(order_id)
+    encoded_id = urllib.parse.quote(valid_id, safe="")
+    data = _request("POST", f"/v2/checkout/orders/{encoded_id}/capture", {})
     if data.get("status") != "COMPLETED":
         raise PayPalError(
-            f"PayPal capture for order {order_id} not completed "
+            f"PayPal capture for order {valid_id} not completed "
             f"(status={data.get('status')})"
         )
     return data
 
 
 def get_order(order_id: str) -> dict:
-    return _request("GET", f"/v2/checkout/orders/{order_id}")
+    valid_id = _validate_order_id(order_id)
+    encoded_id = urllib.parse.quote(valid_id, safe="")
+    return _request("GET", f"/v2/checkout/orders/{encoded_id}")

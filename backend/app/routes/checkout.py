@@ -645,7 +645,17 @@ def _process_stripe_webhook_event(
         ):
             from ..software_licensing import handle_software_stripe_event  # noqa: PLC0415
 
-            if handle_software_stripe_event(db, kind, dict(obj), event_id=event_id):
+            try:
+                event_created = int(created or 0) or None
+            except (TypeError, ValueError):
+                event_created = None
+            if handle_software_stripe_event(
+                db,
+                kind,
+                dict(obj),
+                event_id=event_id,
+                event_created=event_created,
+            ):
                 return 0
 
         if kind == "checkout.session.completed" and _is_advanced_cert(obj):

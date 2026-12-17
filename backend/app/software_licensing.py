@@ -1383,7 +1383,12 @@ def _record_webhook_event_commit(
 
 
 def handle_software_stripe_event(
-    db: Session, event_type: str, obj: dict[str, Any], *, event_id: str = ""
+    db: Session,
+    event_type: str,
+    obj: dict[str, Any],
+    *,
+    event_id: str = "",
+    event_created: Optional[int] = None,
 ) -> bool:
     """Process software-license Stripe webhook events.
 
@@ -1482,6 +1487,10 @@ def handle_software_stripe_event(
                     subscription_id=sub_id,
                     customer_id=lic.stripe_customer_id,
                 )
+                if event_created is not None:
+                    lic.last_stripe_event_created = max(
+                        lic.last_stripe_event_created or 0, event_created
+                    )
                 if clean_event_id:
                     db.add(SoftwareWebhookEvent(event_id=clean_event_id, event_type=event_type[:64]))
                 try:
@@ -1510,6 +1519,10 @@ def handle_software_stripe_event(
                     return True
                 was_past_due = lic.status == "past_due"
                 lic.status = "past_due"
+                if event_created is not None:
+                    lic.last_stripe_event_created = max(
+                        lic.last_stripe_event_created or 0, event_created
+                    )
                 if clean_event_id:
                     db.add(SoftwareWebhookEvent(event_id=clean_event_id, event_type=event_type[:64]))
                 try:
@@ -1577,29 +1590,63 @@ def handle_software_stripe_event(
                 if lic.status != "revoked":
                     lic.status = "canceled"
                     _clamp_canceled_period_end(lic, obj)
+                if event_created is not None:
+                    lic.last_stripe_event_created = max(
+                        lic.last_stripe_event_created or 0, event_created
+                    )
             else:
+                if (
+                    event_created is not None
+                    and lic.last_stripe_event_created is not None
+                    and event_created < lic.last_stripe_event_created
+                ):
+                    log.info(
+                        "Ignoring stale %s for software license %s (event_created=%s < last=%s)",
+                        event_type,
+                        mask_license_key(lic.license_key),
+                        event_created,
+                        lic.last_stripe_event_created,
+                    )
+                    _record_webhook_event_commit(db, clean_event_id, event_type)
+                    return True
+
                 st = str(obj.get("status") or "").lower()
+                period_end = _extract_sub_period_end(obj)
+                existing_end = _ensure_utc(lic.current_period_end)
+                stale_period = (
+                    period_end is not None
+                    and existing_end is not None
+                    and period_end < existing_end
+                    and lic.status == "active"
+                    and st not in ("canceled", "incomplete_expired")
+                )
+
                 if lic.status != "revoked":
                     if st in ("active", "trialing"):
                         lic.status = "active"
                     elif st in ("past_due", "unpaid", "incomplete"):
-                        lic.status = "past_due"
+                        if not stale_period:
+                            lic.status = "past_due"
                     elif st in ("canceled", "incomplete_expired"):
                         lic.status = "canceled"
-                period_end = _extract_sub_period_end(obj)
-                if period_end is not None:
+                if period_end is not None and not stale_period:
                     lic.current_period_end = period_end
                 if lic.status == "canceled":
                     _clamp_canceled_period_end(lic, obj)
-                items = ((obj.get("items") or {}).get("data") or [])
-                if items and isinstance(items[0], dict):
-                    price_id = str(((items[0].get("price") or {}).get("id")) or "").strip()
-                    mapped_plan = plan_from_stripe_price_id(price_id)
-                    if mapped_plan and mapped_plan in PLAN_CATALOG:
-                        lic.plan = mapped_plan
-                        lic.max_seats = int(PLAN_CATALOG[mapped_plan]["max_seats"])
-                        lic.allow_offline_file = bool(PLAN_CATALOG[mapped_plan]["allow_offline_file"])
+                if not stale_period:
+                    items = ((obj.get("items") or {}).get("data") or [])
+                    if items and isinstance(items[0], dict):
+                        price_id = str(((items[0].get("price") or {}).get("id")) or "").strip()
+                        mapped_plan = plan_from_stripe_price_id(price_id)
+                        if mapped_plan and mapped_plan in PLAN_CATALOG:
+                            lic.plan = mapped_plan
+                            lic.max_seats = int(PLAN_CATALOG[mapped_plan]["max_seats"])
+                            lic.allow_offline_file = bool(PLAN_CATALOG[mapped_plan]["allow_offline_file"])
                 _reconcile_excess_seats(db, lic)
+                if event_created is not None:
+                    lic.last_stripe_event_created = max(
+                        lic.last_stripe_event_created or 0, event_created
+                    )
             if clean_event_id:
                 db.add(SoftwareWebhookEvent(event_id=clean_event_id, event_type=event_type[:64]))
             try:

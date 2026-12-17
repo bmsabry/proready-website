@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field
@@ -59,7 +60,7 @@ class LiveOrderIn(BaseModel):
 
 class LiveCaptureIn(BaseModel):
     registration_id: int
-    order_id: str = Field(min_length=1, max_length=64)
+    order_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class RecordedOrderIn(BaseModel):
@@ -69,7 +70,7 @@ class RecordedOrderIn(BaseModel):
 
 
 class RecordedCaptureIn(RecordedOrderIn):
-    order_id: str = Field(min_length=1, max_length=64)
+    order_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 # ----- Helpers ---------------------------------------------------------------
@@ -120,21 +121,30 @@ def _load_live_product(db: Session, product_code: str) -> Product:
     return product
 
 
-def _capture_details(capture: dict) -> tuple[str, int, str, str]:
-    """(custom_id, amount_cents, currency, capture_id) from an Orders v2
-    capture response. Tolerant of missing pieces — callers fall back to the
-    DB price when the amount can't be read."""
+def _capture_details(capture: dict) -> tuple[str, int | None, str, str, str]:
+    """(custom_id, amount_cents, currency, capture_id, capture_status) from an Orders v2
+    capture response."""
     pu = (capture.get("purchase_units") or [{}])[0]
     cap = ((pu.get("payments") or {}).get("captures") or [{}])[0]
     custom_id = str(cap.get("custom_id") or pu.get("custom_id") or "")
     amount = cap.get("amount") or pu.get("amount") or {}
+    cents: int | None
     try:
-        cents = int(round(float(str(amount.get("value") or "0")) * 100))
-    except ValueError:
-        cents = 0
+        raw_val = amount.get("value")
+        if raw_val is None or str(raw_val).strip() == "":
+            cents = None
+        else:
+            cents = int(
+                (Decimal(str(raw_val).strip()) * 100).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                )
+            )
+    except (ValueError, InvalidOperation):
+        cents = None
     currency = str(amount.get("currency_code") or "").lower()
     capture_id = str(cap.get("id") or "")
-    return custom_id, cents, currency, capture_id
+    capture_status = str(cap.get("status") or "").upper()
+    return custom_id, cents, currency, capture_id, capture_status
 
 
 def _amount_display(amount_cents: int | None, currency: str) -> str:
@@ -259,7 +269,7 @@ def live_paypal_capture(body: LiveCaptureIn, db: Session = Depends(get_db)) -> d
             detail="PayPal could not complete this payment. Please try again.",
         ) from exc
 
-    custom_id, cents, _currency, _capture_id = _capture_details(capture)
+    custom_id, cents, currency, _capture_id, capture_status = _capture_details(capture)
     if custom_id != f"livereg:{reg.id}":
         log.error(
             "PayPal order %s custom_id %r does not match registration %s",
@@ -269,12 +279,27 @@ def live_paypal_capture(body: LiveCaptureIn, db: Session = Depends(get_db)) -> d
             status_code=status.HTTP_409_CONFLICT,
             detail="Payment does not match this registration.",
         )
+    if (
+        capture_status != "COMPLETED"
+        or cents is None
+        or cents <= 0
+        or cents < course.price_cents
+        or (currency or "").lower() != (course.currency or "").lower()
+    ):
+        log.error(
+            "PayPal order %s capture mismatch for registration %s: status=%r cents=%r currency=%r (expected >=%s %s)",
+            body.order_id, reg.id, capture_status, cents, currency, course.price_cents, course.currency,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Payment amount, currency, or status does not match this registration.",
+        )
 
     _settle_live(
         db, reg, course,
         provider="paypal",
         ref=body.order_id,
-        amount_cents=cents or course.price_cents,
+        amount_cents=cents,
     )
     return {"ok": True, "status": "paid"}
 
@@ -539,7 +564,7 @@ def recorded_paypal_capture(
             detail="PayPal could not complete this payment. Please try again.",
         ) from exc
 
-    custom_id, cents, currency, capture_id = _capture_details(capture)
+    custom_id, cents, currency, capture_id, capture_status = _capture_details(capture)
     if custom_id != _recorded_custom_id(product.code, email):
         log.error(
             "PayPal order %s custom_id %r does not match product %s / %s",
@@ -548,6 +573,21 @@ def recorded_paypal_capture(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Payment does not match this purchase.",
+        )
+    if (
+        capture_status != "COMPLETED"
+        or cents is None
+        or cents <= 0
+        or cents < product.price_cents
+        or (currency or "").lower() != (product.currency or "").lower()
+    ):
+        log.error(
+            "PayPal order %s capture mismatch for product %s / %s: status=%r cents=%r currency=%r (expected >=%s %s)",
+            body.order_id, product.code, email, capture_status, cents, currency, product.price_cents, product.currency,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Payment amount, currency, or status does not match this purchase.",
         )
 
     # Same fulfilment sequence as checkout._fulfil, with PayPal identifiers:
@@ -566,8 +606,8 @@ def recorded_paypal_capture(
     order.learner_id = learner.id
     order.email = email
     order.provider = "paypal"
-    order.amount_cents = cents or product.price_cents
-    order.currency = (currency or product.currency).lower()
+    order.amount_cents = cents
+    order.currency = currency.lower()
     order.payment_ref = capture_id
     order.status = "paid"
     order.paid_at = datetime.now(timezone.utc)

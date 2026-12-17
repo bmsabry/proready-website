@@ -1991,6 +1991,9 @@ class SoftwareLicense(Base):
     )
     valid_major_version: Mapped[int] = mapped_column(Integer, default=3)
     allow_offline_file: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_stripe_event_created: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=None
+    )
     notes: Mapped[str] = mapped_column(Text, default="")
 
     created_at: Mapped[datetime] = mapped_column(

@@ -25,7 +25,7 @@ const REGISTRY_TTL_SECONDS = 300;
 // wait on that. The aborted request still wakes the server for the retry.
 const REGISTRY_TIMEOUT_MS = 6000;
 
-const PRO3DWORKS_VERSION = '3.2.14';
+const PRO3DWORKS_VERSION = '3.2.15';
 
 // Safety net for API downtime. Registry entries win whenever it's reachable.
 const STATIC_ASSET_PATHS = {
@@ -155,6 +155,10 @@ export async function onRequestGet(context) {
     headers.set('Content-Type', 'application/octet-stream');
     // Every download must reach this function so it gets counted.
     headers.set('Cache-Control', 'no-store');
+    headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Strict-Transport-Security', 'max-age=31536000');
+    headers.set('X-Frame-Options', 'SAMEORIGIN');
+    headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
     return new Response(asset.body, { status: 200, headers });
   } catch (e) {
     // Fail-open: uncounted is better than broken (same-origin verified above).
@@ -163,6 +167,10 @@ export async function onRequestGet(context) {
       headers: {
         Location: assetUrl.toString(),
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Strict-Transport-Security': 'max-age=31536000',
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
       },
     });
   }

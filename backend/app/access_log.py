@@ -22,16 +22,25 @@ import logging
 import re
 
 _SECRET = re.compile(r"([?&](?:t|token|session_id)=|\bsession_id=)[^&#\s\"']*")
-_CHECKOUT_PATH = re.compile(r"(/api/software/checkout/)[^/?&#\s\"']+")
+_SECRET_PATH_PREFIXES = (
+    "/api/software/checkout/",
+    "/api/academy/checkout/",
+    "/api/academy/offer/",
+    "/api/consult/free/",
+    "/api/academy/asset-key/",
+)
+_SECRET_PATH = re.compile(
+    r"(/(?:api/software/checkout|api/academy/checkout|api/academy/offer|api/consult/free|api/academy/asset-key)/)[^/?&#\s\"']+"
+)
 HIDDEN = "(hidden)"
 
 
 def redact(text: str) -> str:
-    """`text` with `t=`, `token=`, `session_id=` and software checkout session IDs hidden."""
+    """`text` with `t=`, `token=`, `session_id=` and secret path tokens hidden."""
     if "t=" in text or "token=" in text or "session_id=" in text:
         text = _SECRET.sub(lambda m: m.group(1) + HIDDEN, text)
-    if "/api/software/checkout/" in text:
-        text = _CHECKOUT_PATH.sub(lambda m: m.group(1) + HIDDEN, text)
+    if any(p in text for p in _SECRET_PATH_PREFIXES):
+        text = _SECRET_PATH.sub(lambda m: m.group(1) + HIDDEN, text)
     return text
 
 

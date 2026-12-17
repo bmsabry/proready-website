@@ -456,6 +456,22 @@ def refresh_license(
                 "license": _license_summary(lic, len(active_rows)),
             }
 
+        if (
+            lic.plan == "perpetual"
+            and body.build_epoch is not None
+            and lic.updates_until is not None
+        ):
+            updates_dt = _ensure_utc(lic.updates_until)
+            if updates_dt is not None and body.build_epoch > int(updates_dt.timestamp()):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(
+                        "This Pro3DWorks build was released after this Perpetual license's "
+                        "updates cutoff. Install a build within your updates window or "
+                        "renew updates to activate."
+                    ),
+                )
+
         if len(active_rows) > max(1, int(lic.max_seats or 1)):
             if _reconcile_excess_seats(db, lic):
                 db.commit()
@@ -713,7 +729,27 @@ def create_billing_portal(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Could not open Customer Billing Portal. Please try again.",
             ) from exc
-        return {"url": portal.url, "sent": False}
+        info = PLAN_CATALOG.get(lic.plan, {"label": lic.plan})
+        send_email(
+            to=lic.email,
+            subject="Manage your Pro3DWorks billing & invoices",
+            html=software_billing_portal_html(
+                product_name="Pro3DWorks",
+                license_key=lic.license_key,
+                plan_label=info["label"],
+                portal_url=portal.url,
+            ),
+            db=db,
+            scope_kind="software",
+            scope_code=lic.product,
+            audience="buyer",
+            template="software_billing_portal",
+        )
+        return {
+            "url": None,
+            "sent": True,
+            "message": "We sent a billing portal link to the billing owner's email on file.",
+        }
 
     if body.email:
         clean_email = str(body.email).strip().lower()
@@ -766,10 +802,20 @@ def create_billing_portal(
 
 
 def _run_software_stripe_webhook(
-    app_obj: Any, event_type: str, obj: dict, event_id: str = ""
+    app_obj: Any,
+    event_type: str,
+    obj: dict,
+    event_id: str = "",
+    event_created: Optional[int] = None,
 ) -> bool:
     with checkout_routes._webhook_db_session(app_obj) as db:
-        return handle_software_stripe_event(db, event_type, obj, event_id=event_id)
+        return handle_software_stripe_event(
+            db,
+            event_type,
+            obj,
+            event_id=event_id,
+            event_created=event_created,
+        )
 
 
 _run_software_stripe_webhook.__name__ = "handle_software_stripe_event"
@@ -798,12 +844,18 @@ async def software_stripe_webhook(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid signature."
         ) from exc
 
+    raw_created = event.get("created")
+    try:
+        event_created = int(raw_created or 0) or None
+    except (TypeError, ValueError):
+        event_created = None
     handled = await run_in_threadpool(
         _run_software_stripe_webhook,
         request.app,
         event["type"],
         dict(event["data"]["object"]),
         str(event.get("id") or ""),
+        event_created,
     )
     return {"received": True, "handled": handled}
 

@@ -27,6 +27,13 @@ const TIER_BLURB = {
     'was present for and participated in the live, instructor-led delivery of this programme in full; the certificate records attendance and participation only.',
 };
 
+function applySecurityHeaders(headers) {
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Strict-Transport-Security', 'max-age=31536000');
+  headers.set('X-Frame-Options', 'SAMEORIGIN');
+  headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+}
+
 function esc(s) {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -53,7 +60,15 @@ export async function onRequestGet(context) {
   // The SPA shell. Pages serves `/` as the prerendered home page; its head
   // carries the site's default meta which we replace below.
   const shell = await env.ASSETS.fetch(new Request(`${url.origin}/`, { headers: { Accept: 'text/html' } }));
-  if (!shell.ok) return shell;
+  if (!shell.ok) {
+    const errHeaders = new Headers(shell.headers);
+    applySecurityHeaders(errHeaders);
+    return new Response(shell.body, {
+      status: shell.status,
+      statusText: shell.statusText,
+      headers: errHeaders,
+    });
+  }
 
   let cert = null;
   if (/^PRE-[CVA]-[0-9A-F]{4}-[0-9A-F]{4}$/.test(code) || /^PRE-[0-9A-F]{10}$/.test(code)) {
@@ -64,7 +79,7 @@ export async function onRequestGet(context) {
     }
   }
 
-  const pageUrl = `${SITE}/verify/${esc(code)}`;
+  const pageUrl = `${SITE}/verify/${encodeURIComponent(code)}`;
   let title;
   let description;
   let image;
@@ -144,5 +159,6 @@ export async function onRequestGet(context) {
   const headers = new Headers(rewritten.headers);
   headers.set('Cache-Control', 'public, max-age=300');
   headers.set('X-Robots-Tag', 'noindex');
+  applySecurityHeaders(headers);
   return new Response(rewritten.body, { status: 200, headers });
 }

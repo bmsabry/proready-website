@@ -22,6 +22,8 @@
 /*
   Strict-Transport-Security: max-age=31536000
   X-Frame-Options: SAMEORIGIN
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
 
 # Pro3DWorks download is a qualified offline application, not a web page.
 # Preserve the exact artifact: disable CDN HTML/email/analytics rewriting.
@@ -39,5 +41,11 @@
 /downloads/Pro3DWorks-Setup-x64.exe
   Content-Type: application/octet-stream
   Content-Disposition: attachment; filename="Pro3DWorks-Setup-x64.exe"
+  X-Content-Type-Options: nosniff
+  Cache-Control: public, no-transform
+
+/downloads/Pro3DWorks-Windows-Native-Kit.zip
+  Content-Type: application/octet-stream
+  Content-Disposition: attachment; filename="Pro3DWorks-Windows-Native-Kit.zip"
   X-Content-Type-Options: nosniff
   Cache-Control: public, no-transform
