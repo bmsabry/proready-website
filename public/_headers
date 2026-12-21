@@ -25,6 +25,15 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
 
+# The Pro3DWorks purchase welcome page shows a buyer's licence key and is not
+# prerendered, so the noindex in its markup only appears after JavaScript runs.
+# Say it in the response itself as well.
+/products/pro3dworks/welcome
+  X-Robots-Tag: noindex, nofollow
+
+/products/pro3dworks/welcome/
+  X-Robots-Tag: noindex, nofollow
+
 # Pro3DWorks download is a qualified offline application, not a web page.
 # Preserve the exact artifact: disable CDN HTML/email/analytics rewriting.
 # Cover both Pages' canonical extensionless route and the public .html link.

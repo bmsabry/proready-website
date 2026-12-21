@@ -68,6 +68,12 @@ He is highly skilled in performing rigorous design calculations for pressure ves
     role: "Senior Mechanical Designer",
     bio: "Adam Bailey is a Mechanical Designer with over 30 years of experience, specializing in the design and development of gas turbine combustion systems. With a deep technical background in GE frames 6B, 7EA, 9E, 7FA, and 9FA, Adam has led the design of numerous complex combustion test rigs. He uniquely bridges the gap between advanced engineering and practical production, drawing on a decade of additive manufacturing work and a thorough understanding of DFM (Design for Manufacturability) to optimize system performance and cost.",
     image: "/Adam.jpg"
+  },
+  {
+    name: "Mohamed Sabri",
+    role: "Business Strategy & Logistics, Egypt\u00A0&\u00A0Middle\u00A0East",
+    bio: "Mohamed Sabri handles ProReadyEngineer's business strategy and logistics in Egypt and the Middle East, supporting our work with clients, partners, and suppliers across the region. He holds a B.Sc. in Mechanical Engineering from Cairo University and a Master of International Business Administration from ESLSCA Paris Business School, and brings more than 20 years of experience in business development, key account management, supply chain planning, procurement, and export logistics. He began his career in power generation sales with Consukorra and Mitsubishi Heavy Industries in Egypt. At Closure Systems International he managed the sales and supply chain teams of the Egypt plant, keeping Pepsi and Coca-Cola bottlers in nine countries supplied for seven years without a single mis-delivery complaint. As Export Sales Manager at Mediterranean Paper he grew the foreign customer base by 20%, opened new markets in Germany and Mauritius, and won a major client in the UK. At FOTSHZ Trading he sourced production machinery worldwide and coordinated the civil, electrical, and mechanical contractors who built a new food-ingredients plant in Cairo. Fluent in Arabic and English, and experienced in tenders, contracts, letter-of-credit compliance, and export documentation, Mohamed arranges the meetings, travel, and training events that bring our engineers and courses to clients throughout the region.",
+    image: "/MohamedSabri.jpg"
   }
 ];
 

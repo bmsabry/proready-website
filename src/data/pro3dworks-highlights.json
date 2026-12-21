@@ -1,8 +1,8 @@
 {
   "version": "3.2.15",
   "released": "2026-12-17",
-  "name": "Security hardening, geometry fidelity, and Native Kit improvements",
-  "summary": "Pro3DWorks v3.2.15 hardens local bridge tokens, adds build_epoch checks, supports localized registry defaults, stamps NSIS CompanyName metadata, and improves Windows Native Kit ZIP packaging.",
+  "name": "Excel BOM workbooks, RFQ intake screening and in-app release check",
+  "summary": "Pro3DWorks v3.2.15 exports BOMs as formatted Excel workbooks, screens single-part RFQs and waterjet DXF and PDF sheets in the Free Basic viewer, and checks for new releases from the Help menu.",
   "highlights": [
     {
       "title": "Waterjet DXF & PDF screening preview",
@@ -18,15 +18,15 @@
     },
     {
       "title": "Release check & third-party notices",
-      "text": "Compare running app versions via Help > Check for updates and inspect full third-party licences and copyright notices directly inside Help."
+      "text": "Compare running app versions via Help > Check for updates and inspect full third-party licenses and copyright notices directly inside Help."
     }
   ],
   "notes": [
-    "Pro tools — including native SolidWorks and Siemens NX decoding and multi-plane section analysis — run in the Windows desktop app with an active 15-day Pro trial or Pro/Shop/Perpetual licence; the downloaded HTML file runs the Free Basic tools (plus SolidWorks saved-display previews).",
-    "Windows desktop app: local bridge authentication tokens are scrubbed from the server environment and child translator processes, license refresh payloads include build_epoch for Perpetual update checks, and billing-portal requests handle emailed manage-license confirmations cleanly.",
-    "Windows desktop app: Group Policy registry parsing uses column-aware REG_* token matching and skips localized Windows default entries such as French (par défaut) and German (Standard); NSIS installers stamp CompanyName via nsis-hooks.nsh.",
-    "Windows desktop app: only online-activated or online-refreshed tokens whose signed issue time matches the local clock may rebase the monotonic clock mark; offline .p3dwlic file imports (including non-expiring perpetual licences) preserve clock.dat without lowering it.",
-    "Windows Native Kit: packaged with forward-slash ZIP entries via .NET ZipFile for cross-platform extraction compatibility, published under both versioned and stable filenames, and updated with clearer Desktop vs Free Basic browser copy setup guidance.",
+    "Pro tools, including native SolidWorks and Siemens NX decoding and multi-plane section analysis, run in the Windows desktop app with an active 15-day Pro trial or a Pro, Shop or Perpetual license. The browser copy included in the Windows Native Kit runs the Free Basic tools, plus SolidWorks saved-display previews.",
+    "Windows desktop app: the local SolidWorks/NX bridge keeps its access token out of the converter processes it starts, Perpetual licenses report their build date for update eligibility, and billing-portal requests are confirmed by email to the license owner.",
+    "Windows desktop app: managed-policy settings are read from Group Policy on localized Windows, including French and German editions, and the installer's file properties name ProReadyEngineer LLC as the company.",
+    "Offline .p3dwlic license files, including non-expiring Perpetual licenses, import with no internet connection.",
+    "Windows Native Kit: one ZIP that extracts with Windows, macOS and Linux tools, published under versioned and stable file names, with setup guidance for the desktop app and for the Free Basic browser copy.",
     "AI endpoints: requests do not follow redirects, plain http to another computer needs per-host confirmation, and image requests retry automatically only on 429, 503 or 529 replies.",
     "All CAD geometry, RFQ intake, CNC DFM, DXF screening, Release Review, PDF-to-DXF/DWG conversion and renders run on your computer; no model is uploaded.",
     "Managed offline mode ('no_external_network') provides technical egress controls and is not a claim of organizational ISO/IEC 27001 assessment.",

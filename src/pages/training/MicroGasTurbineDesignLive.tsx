@@ -49,7 +49,7 @@ import Img from '../../components/Img';
 // Course code matches the backend Course.code. Start date + seats are fetched
 // from /api/courses/{code}; the constants below are fallbacks for local
 // preview before the backend is reachable.
-const COURSE_CODE = 'micro-gas-turbine-design-2026-10';
+const COURSE_CODE = 'micro-gas-turbine-design-2027-05';
 const DEFAULT_CAPACITY = 15;
 // The live seat price. Fetched from the course record at runtime; this default
 // keeps the prerendered HTML honest until that fetch lands.
@@ -60,7 +60,7 @@ const DEFAULT_RECORDED_PRICE_CENTS = 100000;
 // Prerender fallback for the cohort start, taken from the build-time snapshot
 // of the live course record (see data/courseSnapshot). The literal is only a
 // last resort for a course the build has never been able to reach.
-const DEFAULT_COHORT_DATE = snapshotStartLabel(COURSE_CODE, 'October 1, 2026');
+const DEFAULT_COHORT_DATE = snapshotStartLabel(COURSE_CODE, 'May 4, 2027');
 
 // Backend endpoints. Set VITE_API_BASE in your deploy env to the Render URL.
 // When unset (local dev without backend), the form simulates success so the UI
@@ -146,13 +146,13 @@ const IDEAL_FOR = [
 // nothing here to forget to update. The literals are a last resort only, for a
 // course code the build has never once been able to reach.
 const DEFAULT_DAY_DATES: string[] = snapshotDayLabels(COURSE_CODE, [
-  'October 1, 2026',
-  'October 2, 2026',
-  'October 5, 2026',
-  'October 6, 2026',
-  'October 7, 2026',
-  'October 8, 2026',
-  'October 9, 2026',
+  'May 4, 2027',
+  'May 5, 2027',
+  'May 6, 2027',
+  'May 7, 2027',
+  'May 10, 2027',
+  'May 11, 2027',
+  'May 12, 2027',
 ]);
 
 // The session clock (Bassam's New York start) and ISO day dates for the

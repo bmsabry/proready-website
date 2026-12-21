@@ -1,5 +1,8 @@
 User-agent: *
 Allow: /
 Disallow: /admin
+Disallow: /download/
+Disallow: /downloads/
+Disallow: /app/
 
 Sitemap: https://proreadyengineer.com/sitemap.xml

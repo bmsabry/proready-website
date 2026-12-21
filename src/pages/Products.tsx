@@ -17,7 +17,7 @@ import { Reveal } from '../components/ui';
 export default function Products() {
   usePageMeta(
     'Engineering Software Products | Pro3DWorks v3',
-    'Desktop engineering software built by ProReadyEngineer LLC. Explore Pro3DWorks v3 for Windows x64 — 3D CAD inspection, SolidWorks & NX native viewing, and Waterjet PDF-to-DXF/DWG conversion.',
+    'Desktop engineering software from ProReadyEngineer LLC. Pro3DWorks for Windows x64: RFQ intake screening, CNC DFM, release review, waterjet PDF-to-DXF/DWG, and local STEP, SolidWorks and NX viewing.',
     { image: 'https://proreadyengineer.com/Pro3DWorks_Hero_Assembly.png' },
   );
 
@@ -119,13 +119,10 @@ export default function Products() {
                         </span>{' '}
                         <span className="text-sm text-slate-300">
                           or ${product.startingYearlyPrice}/yr
-                        </span>{' '}
-                        <span className="text-xs text-slate-400 line-through">
-                          ${product.regularMonthlyPrice}/mo
                         </span>
                       </div>
                       <span className="text-xs text-emerald-300 font-medium">
-                        {product.trialDays}-day free Pro trial · Free basic 3D viewer included
+                        {product.trialDays}-day free Pro trial · Free Basic Viewer included
                       </span>
                     </div>
 
@@ -136,6 +133,7 @@ export default function Products() {
                       </Link>
                       <a
                         href={`/download/${product.downloadSlug}`}
+                        rel="nofollow"
                         className="btn-secondary flex-1 sm:flex-none"
                       >
                         <Download className="w-4 h-4 text-cyan-400" />
@@ -159,7 +157,7 @@ export default function Products() {
                   More specialized engineering tools are in active development
                 </h3>
                 <p className="text-sm text-slate-300 leading-relaxed max-w-2xl">
-                  This software hub houses every desktop tool published by ProReadyEngineer LLC. Future standalone utilities for thermal/combustion sizing, test-rig instrumentation diagnostics, and shop CAM prep will launch here as brief cards linking to dedicated documentation, screenshots, and licensing pages.
+                  More tools are on the way: thermal and combustion sizing, test-rig instrumentation diagnostics, and shop CAM preparation. Tell us which one you need first.
                 </p>
               </div>
               <div className="md:col-span-4 flex flex-col sm:flex-row md:flex-col gap-3 md:items-end">

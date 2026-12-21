@@ -32,7 +32,7 @@ type PollState = 'polling' | 'ready' | 'timeout' | 'inactive' | 'unconfigured';
 
 export default function Pro3DWorksWelcome() {
   usePageMeta(
-    'Your Pro3DWorks v3 License Key | ProReadyEngineer',
+    'Your Pro3DWorks License Key',
     'Complete activation of your Pro3DWorks desktop license key.',
     { noindex: true },
   );
@@ -76,6 +76,11 @@ export default function Pro3DWorksWelcome() {
     let cancelled = false;
     let pollTimer: number | null = null;
     let attempt = 0;
+    // Whether the licensing server answered at least once, and whether it
+    // asked us to slow down: these decide what the page may honestly say
+    // when no key has appeared.
+    let answered = false;
+    let rateLimited = false;
 
     setPollState('polling');
     setError('');
@@ -88,7 +93,12 @@ export default function Pro3DWorksWelcome() {
             `${API_BASE}/api/software/checkout/${encodeURIComponent(sessionId)}`,
             { cache: 'no-store', signal: controller.signal },
           );
+          if (res.status === 429) {
+            rateLimited = true;
+            break;
+          }
           if (res.ok) {
+            answered = true;
             const json = (await res.json()) as CheckoutLookup;
             if (cancelled) return;
             setData(json);
@@ -124,7 +134,11 @@ export default function Pro3DWorksWelcome() {
       if (!cancelled) {
         setPollState('timeout');
         setError(
-          'Your payment completed, and Stripe is finishing key delivery. Check your email inbox in a minute or click Retry below.',
+          rateLimited
+            ? 'Too many checks in a short time. Wait a few minutes, then click Retry. Your license key is also sent to your email.'
+            : answered
+              ? 'We have not received a completed payment for this checkout link yet. If you just paid, your key usually arrives by email within a few minutes, so check your inbox and spam folder, or click Retry. If you did not finish checkout, nothing was charged.'
+              : 'We could not reach the licensing server. If you paid, your key is also sent to you by email. Click Retry in a minute.',
         );
       }
     }
@@ -178,19 +192,12 @@ export default function Pro3DWorksWelcome() {
           apiErrorMessage(json, `Could not open Customer Billing Portal (${res.status}).`),
         );
       }
-      if (json.sent) {
-        setPortalNotice(
-          String(
-            json.message ||
-              'We sent your secure Customer Billing Portal link to your purchase email inbox.',
-          ),
-        );
-        return;
-      }
-      if (!json.url) {
-        throw new Error('Billing portal URL was missing from the server response.');
-      }
-      window.open(String(json.url), '_blank', 'noopener');
+      setPortalNotice(
+        String(
+          json.message ||
+            'We sent your secure Customer Billing Portal link to your purchase email inbox.',
+        ),
+      );
     } catch (err) {
       setPortalError(
         err instanceof Error
@@ -246,7 +253,7 @@ export default function Pro3DWorksWelcome() {
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <code
-                    className={`text-xl sm:text-2xl font-mono font-bold text-cyan-300 tracking-wide ${isKeyMasked ? '' : 'select-all'}`}
+                    className={`text-base sm:text-2xl font-mono font-bold text-cyan-300 tracking-wide whitespace-nowrap ${isKeyMasked ? '' : 'select-all'}`}
                   >
                     {data.license_key}
                   </code>
@@ -290,7 +297,7 @@ export default function Pro3DWorksWelcome() {
               </div>
 
               <div className="flex flex-wrap gap-3">
-                <a href="/download/pro3dworks-installer" className="btn-primary text-sm">
+                <a href="/download/pro3dworks-installer" rel="nofollow" className="btn-primary text-sm">
                   <Download className="w-4 h-4" /> Download Windows Installer (.exe)
                 </a>
                 {isKeyMasked && !data.email ? (
@@ -306,13 +313,7 @@ export default function Pro3DWorksWelcome() {
                     className="btn-secondary text-sm disabled:opacity-60"
                   >
                     <ExternalLink className="w-4 h-4 text-cyan-400" />
-                    {portalBusy
-                      ? isKeyMasked
-                        ? 'Sending Link…'
-                        : 'Opening Portal…'
-                      : isKeyMasked
-                        ? 'Email Billing Portal Link'
-                        : 'Manage Billing & Invoices'}
+                    {portalBusy ? 'Sending Link…' : 'Email My Billing Portal Link'}
                   </button>
                 )}
                 <Link to="/products/pro3dworks" className="btn-ghost text-sm px-3">
@@ -348,7 +349,7 @@ export default function Pro3DWorksWelcome() {
                   ? 'License Not Active'
                   : pollState === 'unconfigured'
                     ? 'Checkout Verification Unavailable'
-                    : 'Still Waiting on Key Delivery'}
+                    : 'No Key to Show Yet'}
               </h1>
               <p className="text-slate-300 text-sm max-w-md mx-auto" role="status">
                 {error ||

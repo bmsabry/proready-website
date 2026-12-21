@@ -54,10 +54,10 @@ const FALLBACK_PRICE_CENTS = 100000;
 // The live-cohort edition of the same course, for the format chooser.
 // Date fallback comes from the build-time snapshot; price fallback is the
 // compiled-in list price until the runtime fetch lands.
-const LIVE_COURSE_CODE = 'micro-gas-turbine-design-2026-10';
+const LIVE_COURSE_CODE = 'micro-gas-turbine-design-2027-05';
 const LIVE_COURSE_ENDPOINT = API_BASE ? `${API_BASE}/api/courses/${LIVE_COURSE_CODE}` : '';
 const FALLBACK_LIVE_PRICE_CENTS = 300000;
-const DEFAULT_LIVE_COHORT_DATE = snapshotStartLabel(LIVE_COURSE_CODE, 'October 1, 2026');
+const DEFAULT_LIVE_COHORT_DATE = snapshotStartLabel(LIVE_COURSE_CODE, 'May 4, 2027');
 
 const VIDEO_HOURS = 16;
 function formatPrice(cents: number, currency = 'usd'): string {

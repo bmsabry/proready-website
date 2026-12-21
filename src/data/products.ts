@@ -13,7 +13,6 @@ export type SoftwareProduct = {
   trialDays: number;
   startingMonthlyPrice: number;
   startingYearlyPrice: number;
-  regularMonthlyPrice: number;
   perpetualPrice: number;
   heroImage: string;
   heroAlt: string;
@@ -42,17 +41,16 @@ export const PRODUCTS: SoftwareProduct[] = [
     trialDays: 15,
     startingMonthlyPrice: 29,
     startingYearlyPrice: 249,
-    regularMonthlyPrice: 39,
     perpetualPrice: 599,
     heroImage: '/Pro3DWorks_Hero_Assembly.png',
-    heroAlt: 'Pro3DWorks v3.2 3D CAD viewer showing STEP AP242 model with PMI/GD&T inspection, CNC DFM, and RFQ intake in Graphite theme',
+    heroAlt: 'Pro3DWorks v3.2 in the Graphite theme reviewing STEP AP242 PMI and GD&T on the NIST CTC-01 model',
     summary:
-      'Built for fabrication shops, mechanical engineers, and quality teams. Screen single-part STEP/IGES RFQs with OBB stock envelopes and feature-level CNC DFM checks, reconcile STEP models, governing PDFs, AP242 PMI, and BOM CSVs in Release Review with explicit human sign-off, run unit-verified Direct DXF Preflight or convert shop PDFs to verified .DXF/.DWG cut files, and inspect SolidWorks, NX, and Parasolid assemblies offline under optional IT-managed no-external-network policies.',
+      'Built for fabrication shops, mechanical engineers, and quality teams. Screen single-part STEP/IGES RFQs with oriented stock envelopes and feature-level CNC DFM checks, reconcile STEP models, governing PDFs, AP242 PMI, and BOM CSVs in Release Review with explicit human sign-off, run unit-verified Direct DXF Preflight or convert shop PDFs to verified .DXF/.DWG cut files, and inspect SolidWorks, NX, and Parasolid assemblies offline under optional IT-managed no-external-network policies.',
     highlights: [
-      'Feature-Level 3-Axis CNC DFM & Single-Part RFQ Intake with PCA OBB stock envelopes, withhold-never-zero mass, outside-profile vs. cost-driver rules, honest not_evaluated gates, and 3D locator focus',
+      'Feature-Level 3-Axis CNC DFM & Single-Part RFQ Intake with oriented stock envelopes, verified mass, outside-profile and cost-driver rules, a clear "not evaluated" status wherever a check does not apply, and click-to-locate in 3D',
       'Evidence-Linked Release Review across STEP, governing PDF drawing, AP242 PMI, and external BOM CSVs with snapshot stale detection, human-only sign-off, and claim-checked AI Engineer guidance',
       'Direct DXF Preflight & Waterjet PDF → .DXF/.DWG Studio with unit-conflict gates, G1 biarc fitting, Topology Doctor DFM, and OMAX/SendCutSend presets',
-      'Managed Offline Desktop policy (HKLM Registry / %ProgramData% policy.json with fail-closed no_external_network enforcement, Outbound-Data Matrix & CycloneDX SBOM) alongside 15-day Pro trial & Free Basic 3D Viewer',
+      'IT-managed offline mode (Group Policy or policy.json switches off external network access for the app), with an Outbound-Data Matrix and CycloneDX SBOM, alongside the 15-day Pro trial & Free Basic Viewer',
     ],
   },
 ];

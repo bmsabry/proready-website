@@ -160,9 +160,9 @@ const labelFor = (iso) => {
 // and the register box, so a page could keep showing the right start while its
 // day-by-day timeline had silently reverted to a hardcoded list.
 const SCHEDULE_PAGES = {
-  '/training/gas-turbine-emissions-mapping': { code: 'gas-turbine-emissions-mapping-2026-05', days: 'all' },
-  '/training/micro-gas-turbine-design-live': { code: 'micro-gas-turbine-design-2026-10', days: 'all' },
-  '/training': { code: 'gas-turbine-emissions-mapping-2026-05', days: 'start' },
+  '/training/gas-turbine-emissions-mapping': { code: 'gas-turbine-emissions-mapping-2027-04', days: 'all' },
+  '/training/micro-gas-turbine-design-live': { code: 'micro-gas-turbine-design-2027-05', days: 'all' },
+  '/training': { code: 'gas-turbine-emissions-mapping-2027-04', days: 'start' },
 };
 
 // Session times: the page's time cards are derived from the start Bassam sets
