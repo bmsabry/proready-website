@@ -1,20 +1,28 @@
 {
-  "version": "3.2.16",
+  "version": "3.2.17",
   "released": "2026-12-21",
-  "name": "STEP, STL and mesh models open directly in the Pro3DWorks desktop app",
-  "summary": "Pro3DWorks v3.2.16 opens STEP files as exact B-rep and STL, OBJ, PLY and glTF/GLB meshes directly in the installed Windows desktop app, read on your PC.",
+  "name": "SolidWorks-style view navigation: free rotation, rotate about edges and faces, roll",
+  "summary": "Pro3DWorks v3.2.17 moves the view the way SolidWorks users expect: middle-drag rotates freely, Ctrl and Shift pan and zoom, Alt rolls, and the arrow keys turn 15° or 90°.",
   "highlights": [
     {
-      "title": "Exact STEP geometry on Windows",
-      "text": "STEP parts open in the installed desktop app through the embedded OpenCascade kernel, with true faces, edges and holes ready for measurement and section views."
+      "title": "Free rotation with the middle button",
+      "text": "Middle-drag turns the model freely about the screen's own axes and the model follows the cursor, around the model centre or, when zoomed in, a point on the geometry in view."
     },
     {
-      "title": "Mesh models on Windows",
-      "text": "STL, OBJ, PLY and glTF/GLB files open as models in the desktop app, so printed parts, scans and exported meshes can be checked next to your CAD."
+      "title": "Rotate about a vertex, edge or face",
+      "text": "Middle-click a vertex, edge or face, then middle-drag: the view turns about that point, along that edge, around a circular edge's axis or about the face's normal."
     },
     {
-      "title": "Your models stay on your PC",
-      "text": "Files are read and displayed on your computer. Opening, viewing and measuring a part uploads no geometry anywhere."
+      "title": "Pan, zoom and roll from the mouse",
+      "text": "Ctrl+middle-drag pans, Shift+middle-drag zooms and Alt+middle-drag rolls the view. Right-drag still pans and the wheel zooms to the cursor."
+    },
+    {
+      "title": "Keyboard view steps",
+      "text": "Arrow keys turn the view 15° about the model centre, Shift+arrows 90°, Ctrl+arrows pan and Alt+Left/Right roll."
+    },
+    {
+      "title": "Rotate, Pan and Zoom view tools",
+      "text": "With no view tool on, the left button selects. Turn on Rotate, Pan or Zoom in the navigation bar to move the view with a left-drag, for touchpads and mice without a middle button; Esc turns it off."
     }
   ],
   "notes": [
