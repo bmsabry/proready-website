@@ -455,6 +455,64 @@ def test_admin_comp_perpetual_offline_file_and_revoke(client):
         assert off.status_code == 409
 
 
+def test_admin_update_license_lifetime_owner_key(client):
+    """PATCH sets seats, removes the updates cutoff and raises the major version; a build
+    released long after the original cutoff then activates, and the token says so."""
+    r = client.post(
+        "/api/admin/software/licenses/comp",
+        headers=ADMIN,
+        json={"product": "pro3dworks", "plan": "perpetual", "email": "owner-key@shop.com"},
+    )
+    assert r.status_code == 201, r.text
+    lic_id = r.json()["id"]
+    lic_key = r.json()["license_key"]
+
+    assert client.patch(
+        f"/api/admin/software/licenses/{lic_id}", json={"lifetime_updates": True}
+    ).status_code in (401, 403)
+    assert client.patch(
+        "/api/admin/software/licenses/999999", headers=ADMIN, json={"max_seats": 4}
+    ).status_code == 404
+    assert client.patch(
+        f"/api/admin/software/licenses/{lic_id}", headers=ADMIN, json={"max_seats": 0}
+    ).status_code == 422
+
+    u = client.patch(
+        f"/api/admin/software/licenses/{lic_id}",
+        headers=ADMIN,
+        json={"max_seats": 25, "lifetime_updates": True, "valid_major_version": 99, "note": "owner"},
+    )
+    assert u.status_code == 200, u.text
+    summary = u.json()["license"]
+    assert summary["max_seats"] == 25
+    assert summary["updates_until"] is None
+    assert summary["valid_major_version"] == 99
+    assert summary["status"] == "active"
+
+    far_future_build = int(datetime(2040, 1, 1, tzinfo=timezone.utc).timestamp())
+    act = client.post(
+        "/api/software/license/activate",
+        json={
+            "product": "pro3dworks",
+            "license_key": lic_key,
+            "machine_id": "mach-owner-lifetime-1",
+            "build_epoch": far_future_build,
+        },
+    )
+    assert act.status_code == 200, act.text
+    claims = verify_envelope(act.json()["token"])
+    assert claims is not None
+    assert claims["updates_until"] is None
+    assert claims["valid_major"] == 99
+    assert claims["max_seats"] == 25
+
+    # Leaving fields out changes nothing.
+    again = client.patch(f"/api/admin/software/licenses/{lic_id}", headers=ADMIN, json={})
+    assert again.status_code == 200
+    assert again.json()["license"]["max_seats"] == 25
+    assert again.json()["license"]["updates_until"] is None
+
+
 def test_software_email_templates_render_cleanly():
     from app import emailer as E
 

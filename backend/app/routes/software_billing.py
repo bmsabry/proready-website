@@ -201,6 +201,17 @@ class AdminRevokeIn(BaseModel):
     reason: str = Field(default="", max_length=300)
 
 
+class AdminLicenseUpdateIn(BaseModel):
+    """Change an issued license's limits (for example, the owner's own key)."""
+
+    max_seats: Optional[int] = Field(default=None, ge=1, le=500)
+    # True removes the updates cutoff: every later build activates on this key.
+    lifetime_updates: bool = False
+    # Highest major version the key works with (the app refuses a key below its own major).
+    valid_major_version: Optional[int] = Field(default=None, ge=1, le=99)
+    note: str = Field(default="", max_length=300)
+
+
 # ---------------------------------------------------------------------------
 # Public endpoints
 # ---------------------------------------------------------------------------
@@ -1086,6 +1097,25 @@ def admin_revoke_license(
         lic.status = "revoked"
         if body.reason.strip():
             lic.notes = (lic.notes + f"\nRevoked: {body.reason.strip()}").strip()
+        db.commit()
+        return {"ok": True, "license": _license_summary(lic)}
+
+
+@admin_router.patch("/licenses/{license_id}")
+def admin_update_license(
+    license_id: int, body: AdminLicenseUpdateIn, db: Session = Depends(get_db)
+) -> dict:
+    with lock_license_row(db, license_id) as lic:
+        if lic is None:
+            raise HTTPException(status_code=404, detail="License not found.")
+        if body.max_seats is not None:
+            lic.max_seats = int(body.max_seats)
+        if body.lifetime_updates:
+            lic.updates_until = None
+        if body.valid_major_version is not None:
+            lic.valid_major_version = int(body.valid_major_version)
+        if body.note.strip():
+            lic.notes = (lic.notes + f"\nUpdated: {body.note.strip()}").strip()[:1000]
         db.commit()
         return {"ok": True, "license": _license_summary(lic)}
 

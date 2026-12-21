@@ -3,7 +3,7 @@
  * and, per product, the download + app-telemetry detail views that used to be
  * hardcoded to pro3dworks. All telemetry sections are parameterized by slug.
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Fragment, useCallback, useEffect, useState } from 'react';
 import {
   Copy,
   Download,
@@ -838,6 +838,12 @@ function SoftwareLicensesSection({
   const [compEmailUser, setCompEmailUser] = useState(true);
   const [compBusy, setCompBusy] = useState(false);
 
+  const [limitsId, setLimitsId] = useState<number | null>(null);
+  const [limitsSeats, setLimitsSeats] = useState('');
+  const [limitsMajor, setLimitsMajor] = useState('');
+  const [limitsLifetime, setLimitsLifetime] = useState(false);
+  const [limitsBusy, setLimitsBusy] = useState(false);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -953,6 +959,47 @@ function SoftwareLicensesSection({
       setMsg(`Downloaded ${res.filename} and copied signed P3DW1 token.`);
     } catch (err) {
       reportError(err, onAuthError, setError);
+    }
+  }
+
+  function openLimits(row: AdminLicenseRow) {
+    setLimitsId(row.id);
+    setLimitsSeats(String(row.max_seats));
+    setLimitsMajor(String(row.valid_major_version));
+    setLimitsLifetime(false);
+  }
+
+  async function saveLimits(row: AdminLicenseRow) {
+    const seats = Number(limitsSeats);
+    const major = Number(limitsMajor);
+    if (!Number.isInteger(seats) || seats < 1 || seats > 500) {
+      setError('Workstations must be a whole number from 1 to 500.');
+      return;
+    }
+    if (!Number.isInteger(major) || major < 1 || major > 99) {
+      setError('Highest major version must be a whole number from 1 to 99.');
+      return;
+    }
+    setLimitsBusy(true);
+    setError('');
+    setMsg('');
+    try {
+      await api(`/api/admin/software/licenses/${row.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          max_seats: seats,
+          valid_major_version: major,
+          lifetime_updates: limitsLifetime,
+          note: 'Limits changed in admin',
+        }),
+      });
+      setMsg(`Updated ${row.license_key}.`);
+      setLimitsId(null);
+      await load();
+    } catch (err) {
+      reportError(err, onAuthError, setError);
+    } finally {
+      setLimitsBusy(false);
     }
   }
 
@@ -1091,7 +1138,8 @@ function SoftwareLicensesSection({
             </thead>
             <tbody className="divide-y divide-slate-800/60 text-slate-300">
               {filteredLicenses.map((row) => (
-                <tr key={row.id}>
+                <Fragment key={row.id}>
+                <tr>
                   <td className="py-2.5 pr-4 font-mono text-xs text-cyan-300 whitespace-nowrap">
                     {row.license_key}
                     <button
@@ -1136,7 +1184,10 @@ function SoftwareLicensesSection({
                       ? row.current_period_end.slice(0, 10)
                       : row.updates_until
                         ? `Updates → ${row.updates_until.slice(0, 10)}`
-                        : '—'}
+                        : row.plan === 'perpetual'
+                          ? 'Updates: no end date'
+                          : '—'}
+                    <div className="text-slate-500">Up to v{row.valid_major_version}.x</div>
                   </td>
                   <td className="py-2.5 text-right whitespace-nowrap space-x-2">
                     {row.status !== 'revoked' && (
@@ -1150,6 +1201,14 @@ function SoftwareLicensesSection({
                         </button>
                         <button
                           type="button"
+                          onClick={() => (limitsId === row.id ? setLimitsId(null) : openLimits(row))}
+                          aria-expanded={limitsId === row.id}
+                          className="text-xs px-2.5 py-1 rounded border border-slate-700 hover:border-cyan-500 text-slate-200"
+                        >
+                          Limits
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => void revokeLicense(row)}
                           className="text-xs px-2.5 py-1 rounded border border-red-500/30 hover:border-red-400 text-red-300 inline-flex items-center gap-1"
                         >
@@ -1159,6 +1218,65 @@ function SoftwareLicensesSection({
                     )}
                   </td>
                 </tr>
+                {limitsId === row.id && (
+                  <tr>
+                    <td colSpan={7} className="pb-4">
+                      <div className="rounded-lg border border-cyan-500/30 bg-slate-950/60 p-4 flex flex-wrap items-end gap-4">
+                        <label className="text-xs text-slate-300">
+                          Workstations
+                          <input
+                            type="number"
+                            min={1}
+                            max={500}
+                            value={limitsSeats}
+                            onChange={(e) => setLimitsSeats(e.target.value)}
+                            className="mt-1 block w-24 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-sm text-white"
+                          />
+                        </label>
+                        <label className="text-xs text-slate-300">
+                          Works up to major version
+                          <input
+                            type="number"
+                            min={1}
+                            max={99}
+                            value={limitsMajor}
+                            onChange={(e) => setLimitsMajor(e.target.value)}
+                            className="mt-1 block w-24 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-sm text-white"
+                          />
+                        </label>
+                        {row.updates_until && (
+                          <label className="flex items-center gap-2 text-sm text-slate-200">
+                            <input
+                              type="checkbox"
+                              checked={limitsLifetime}
+                              onChange={(e) => setLimitsLifetime(e.target.checked)}
+                              className="rounded border-slate-700"
+                            />
+                            Remove the updates end date (every future build activates)
+                          </label>
+                        )}
+                        <div className="flex gap-2 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => setLimitsId(null)}
+                            className="text-sm text-slate-300 hover:text-white px-3 py-1.5"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={limitsBusy}
+                            onClick={() => void saveLimits(row)}
+                            className="btn-primary text-sm py-1.5 px-4 disabled:opacity-50"
+                          >
+                            {limitsBusy ? 'Saving…' : 'Save limits'}
+                          </button>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               ))}
             </tbody>
           </table>
