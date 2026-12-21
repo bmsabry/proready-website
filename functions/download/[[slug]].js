@@ -25,7 +25,7 @@ const REGISTRY_TTL_SECONDS = 300;
 // wait on that. The aborted request still wakes the server for the retry.
 const REGISTRY_TIMEOUT_MS = 6000;
 
-const PRO3DWORKS_VERSION = '3.2.15';
+const PRO3DWORKS_VERSION = '3.2.16';
 
 // Safety net for API downtime. Registry entries win whenever it's reachable.
 const STATIC_ASSET_PATHS = {

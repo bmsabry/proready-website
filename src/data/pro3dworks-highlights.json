@@ -1,33 +1,24 @@
 {
-  "version": "3.2.15",
-  "released": "2026-12-17",
-  "name": "Excel BOM workbooks, RFQ intake screening and in-app release check",
-  "summary": "Pro3DWorks v3.2.15 exports BOMs as formatted Excel workbooks, screens single-part RFQs and waterjet DXF and PDF sheets in the Free Basic viewer, and checks for new releases from the Help menu.",
+  "version": "3.2.16",
+  "released": "2026-12-21",
+  "name": "STEP, STL and mesh models open directly in the Pro3DWorks desktop app",
+  "summary": "Pro3DWorks v3.2.16 opens STEP files as exact B-rep and STL, OBJ, PLY and glTF/GLB meshes directly in the installed Windows desktop app, read on your PC.",
   "highlights": [
     {
-      "title": "Waterjet DXF & PDF screening preview",
-      "text": "Preview DXF contours, hidden or frozen layers, and PDF vector sheets locally in the Free Basic viewer (DXF and DWG file export runs in the Windows desktop app)."
+      "title": "Exact STEP geometry on Windows",
+      "text": "STEP parts open in the installed desktop app through the embedded OpenCascade kernel, with true faces, edges and holes ready for measurement and section views."
     },
     {
-      "title": "Excel (.xlsx) & CSV BOM workbooks",
-      "text": "Export structured BOM tables as CSV or formatted .xlsx workbooks with currency and mass number formats, source tags, and summary totals."
+      "title": "Mesh models on Windows",
+      "text": "STL, OBJ, PLY and glTF/GLB files open as models in the desktop app, so printed parts, scans and exported meshes can be checked next to your CAD."
     },
     {
-      "title": "Single-part RFQ intake screening",
-      "text": "Screen STEP parts for oriented stock envelopes, solid volume, mass availability, AP242 PMI status, and drawing attachment locally in the Free Basic viewer."
-    },
-    {
-      "title": "Release check & third-party notices",
-      "text": "Compare running app versions via Help > Check for updates and inspect full third-party licenses and copyright notices directly inside Help."
+      "title": "Your models stay on your PC",
+      "text": "Files are read and displayed on your computer. Opening, viewing and measuring a part uploads no geometry anywhere."
     }
   ],
   "notes": [
-    "Pro tools, including native SolidWorks and Siemens NX decoding and multi-plane section analysis, run in the Windows desktop app with an active 15-day Pro trial or a Pro, Shop or Perpetual license. The browser copy included in the Windows Native Kit runs the Free Basic tools, plus SolidWorks saved-display previews.",
-    "Windows desktop app: the local SolidWorks/NX bridge keeps its access token out of the converter processes it starts, Perpetual licenses report their build date for update eligibility, and billing-portal requests are confirmed by email to the license owner.",
-    "Windows desktop app: managed-policy settings are read from Group Policy on localized Windows, including French and German editions, and the installer's file properties name ProReadyEngineer LLC as the company.",
-    "Offline .p3dwlic license files, including non-expiring Perpetual licenses, import with no internet connection.",
-    "Windows Native Kit: one ZIP that extracts with Windows, macOS and Linux tools, published under versioned and stable file names, with setup guidance for the desktop app and for the Free Basic browser copy.",
-    "AI endpoints: requests do not follow redirects, plain http to another computer needs per-host confirmation, and image requests retry automatically only on 429, 503 or 529 replies.",
+    "Pro tools — including native SolidWorks and Siemens NX decoding and multi-plane section analysis — run in the Windows desktop app with an active 15-day Pro trial or Pro/Shop/Perpetual licence; the downloaded HTML file runs the Free Basic tools (plus SolidWorks saved-display previews).",
     "All CAD geometry, RFQ intake, CNC DFM, DXF screening, Release Review, PDF-to-DXF/DWG conversion and renders run on your computer; no model is uploaded.",
     "Managed offline mode ('no_external_network') provides technical egress controls and is not a claim of organizational ISO/IEC 27001 assessment.",
     "OpenCascade / occt-import-js (LGPL-2.1) is shipped in separate relinkable desktop files alongside LICENSE.md and the third-party notices; see docs/SBOM.cdx.json."

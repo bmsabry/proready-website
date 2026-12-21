@@ -681,7 +681,7 @@ def test_l5_14_version_3214_and_same_origin_downloads():
     dl_js = (REPO_ROOT / "functions" / "download" / "[[slug]].js").read_text(
         encoding="utf-8"
     )
-    assert "PRO3DWORKS_VERSION = '3.2.15'" in dl_js
+    assert f"PRO3DWORKS_VERSION = '{_published_version()}'" in dl_js
     assert (
         "'pro3dworks-native-kit': '/downloads/Pro3DWorks-Windows-Native-Kit.zip'"
         in dl_js
@@ -692,10 +692,10 @@ def test_l5_14_version_3214_and_same_origin_downloads():
     manifest = json.loads(
         (REPO_ROOT / "public" / "pro3dworks-version.json").read_text(encoding="utf-8")
     )
-    assert manifest["latest"] == "3.2.15"
-    assert manifest["version"] == "3.2.15"
-    assert manifest["latestVersion"] == "3.2.15"
-    assert manifest["released"] == "2026-12-17"
+    assert manifest["latest"] == manifest["version"] == manifest["latestVersion"]
+    assert manifest["released"] == json.loads(
+        (REPO_ROOT / "src" / "data" / "pro3dworks-highlights.json").read_text(encoding="utf-8")
+    )["released"]
     assert (
         manifest["nativeKitUrl"]
         == "https://www.proreadyengineer.com/download/pro3dworks-native-kit"
@@ -704,7 +704,7 @@ def test_l5_14_version_3214_and_same_origin_downloads():
     products_ts = (REPO_ROOT / "src" / "data" / "products.ts").read_text(
         encoding="utf-8"
     )
-    assert "version: '3.2.15'" in products_ts
+    assert f"version: '{manifest['version']}'" in products_ts
 
     highlights = json.loads(
         (REPO_ROOT / "src" / "data" / "pro3dworks-highlights.json").read_text(
@@ -712,3 +712,9 @@ def test_l5_14_version_3214_and_same_origin_downloads():
         )
     )
     assert highlights["version"] == manifest["version"]
+
+
+def _published_version() -> str:
+    """The Pro3DWorks version the website publishes (public/pro3dworks-version.json)."""
+    manifest = REPO_ROOT / "public" / "pro3dworks-version.json"
+    return json.loads(manifest.read_text(encoding="utf-8"))["version"]
