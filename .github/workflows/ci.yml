@@ -8,7 +8,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    paths: ["backend/**", "src/**", "functions/**", "public/**", "package*.json", "tsconfig.json", ".github/workflows/ci.yml"]
+    paths: ["backend/**", "src/**", "functions/**", "public/**", "package*.json", "tsconfig.json", "scripts/**", ".github/workflows/ci.yml"]
 
 jobs:
   backend-tests:
@@ -50,3 +50,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - name: Pro3DWorks release notes follow the public wording rule
+        run: node scripts/check-release-notes.mjs
