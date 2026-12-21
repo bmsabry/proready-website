@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -110,7 +111,7 @@ def test_public_software_list_has_seeded_pro3dworks(client, monkeypatch):
     row = next(p for p in products if p["slug"] == "pro3dworks")
     assert set(row) == {"slug", "name", "blurb", "latest_version", "download_count", "asset_path"}
     assert row["name"] == "Pro3DWorks"
-    assert row["latest_version"] == "3.2.15"
+    assert row["latest_version"] == _published_pro3dworks_version()
     assert row["download_count"] == 0
 
 
@@ -658,3 +659,9 @@ def test_stats_software_shape_and_numbers(client):
 
     assert client.get("/api/admin/stats/software").status_code == 401
     assert client.get("/api/admin/stats/courses").status_code == 401
+
+
+def _published_pro3dworks_version() -> str:
+    """The Pro3DWorks version the website publishes (public/pro3dworks-version.json)."""
+    manifest = Path(__file__).resolve().parents[2] / "public" / "pro3dworks-version.json"
+    return json.loads(manifest.read_text(encoding="utf-8"))["version"]

@@ -19,8 +19,8 @@ const M = '2026-06-10'; // site-wide template update
 export const PRERENDER_ROUTES: RouteEntry[] = [
   { path: '/', lastmod: '2026-12-20', priority: 1.0 },
   { path: '/services', lastmod: M, priority: 0.9 },
-  { path: '/products', lastmod: '2026-12-20', priority: 0.9, changefreq: 'weekly' },
-  { path: '/products/pro3dworks', lastmod: '2026-12-20', priority: 0.95, changefreq: 'weekly' },
+  { path: '/products', lastmod: '2026-12-21', priority: 0.9, changefreq: 'weekly' },
+  { path: '/products/pro3dworks', lastmod: '2026-12-21', priority: 0.95, changefreq: 'weekly' },
   { path: '/services/gas-turbine-combustion', lastmod: M, priority: 0.9 },
   { path: '/services/industrial-ai', lastmod: M, priority: 0.9 },
   { path: '/services/test-cell-design', lastmod: M, priority: 0.9 },

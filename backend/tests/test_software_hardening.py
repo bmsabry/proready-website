@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -983,7 +984,7 @@ def test_l3_11_8_encoded_path_traversal_and_download_function_guards(client):
     dl_js = (
         Path(__file__).resolve().parents[2] / "functions" / "download" / "[[slug]].js"
     ).read_text(encoding="utf-8")
-    assert "PRO3DWORKS_VERSION = '3.2.15'" in dl_js
+    assert f"PRO3DWORKS_VERSION = '{_published_pro3dworks_version()}'" in dl_js
     assert "Object.hasOwn(STATIC_ASSET_PATHS, slug)" in dl_js
     assert "/%2e/i" in dl_js and "/%2f/i" in dl_js and "/%5c/i" in dl_js
     assert "assetUrl.pathname.startsWith('/downloads/')" in dl_js
@@ -1098,3 +1099,9 @@ def test_l3_12_6_asset_path_requires_downloads_prefix(client):
             },
         )
         assert r.status_code == 422, f"Expected 422 for {bad!r}, got {r.status_code}"
+
+
+def _published_pro3dworks_version() -> str:
+    """The Pro3DWorks version the website publishes (public/pro3dworks-version.json)."""
+    manifest = Path(__file__).resolve().parents[2] / "public" / "pro3dworks-version.json"
+    return json.loads(manifest.read_text(encoding="utf-8"))["version"]

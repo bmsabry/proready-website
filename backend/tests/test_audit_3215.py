@@ -604,9 +604,9 @@ def test_l5_15_1_and_l3_15_11_native_kit_headers_and_version_3215(monkeypatch):
             .all()
         }
         assert set(rows) == {"pro3dworks", "pro3dworks-installer", "pro3dworks-native-kit"}
-        assert rows["pro3dworks"].latest_version == "3.2.15"
-        assert rows["pro3dworks-installer"].latest_version == "3.2.15"
-        assert rows["pro3dworks-native-kit"].latest_version == "3.2.15"
+        assert rows["pro3dworks"].latest_version == _published_pro3dworks_version()
+        assert rows["pro3dworks-installer"].latest_version == _published_pro3dworks_version()
+        assert rows["pro3dworks-native-kit"].latest_version == _published_pro3dworks_version()
         assert rows["pro3dworks-native-kit"].asset_path == "/downloads/Pro3DWorks-Windows-Native-Kit.zip"
     finally:
         db.close()
@@ -633,7 +633,7 @@ def test_l5_15_1_and_l3_15_11_native_kit_headers_and_version_3215(monkeypatch):
     assert "/downloads/Pro3DWorks-Windows-Native-Kit.zip" in headers_txt
 
     dl_js = (REPO_ROOT / "functions" / "download" / "[[slug]].js").read_text(encoding="utf-8")
-    assert "PRO3DWORKS_VERSION = '3.2.15'" in dl_js
+    assert f"PRO3DWORKS_VERSION = '{_published_pro3dworks_version()}'" in dl_js
     assert "Referrer-Policy" in dl_js and "X-Content-Type-Options" in dl_js
 
     verify_js = (REPO_ROOT / "functions" / "verify" / "[code].js").read_text(encoding="utf-8")
@@ -644,8 +644,15 @@ def test_l5_15_1_and_l3_15_11_native_kit_headers_and_version_3215(monkeypatch):
     assert '"functions/**"' in ci_yml and '"public/**"' in ci_yml
 
     manifest = json.loads((REPO_ROOT / "public" / "pro3dworks-version.json").read_text(encoding="utf-8"))
-    assert manifest["latest"] == "3.2.15"
-    assert manifest["released"] == "2026-12-17"
+    assert manifest["latest"] == manifest["version"] == manifest["latestVersion"]
+    highlights = json.loads((REPO_ROOT / "src" / "data" / "pro3dworks-highlights.json").read_text(encoding="utf-8"))
+    assert manifest["released"] == highlights["released"]
 
     products_ts = (REPO_ROOT / "src" / "data" / "products.ts").read_text(encoding="utf-8")
-    assert "version: '3.2.15'" in products_ts
+    assert f"version: '{manifest['version']}'" in products_ts
+
+
+def _published_pro3dworks_version() -> str:
+    """The Pro3DWorks version the website publishes (public/pro3dworks-version.json)."""
+    manifest = Path(__file__).resolve().parents[2] / "public" / "pro3dworks-version.json"
+    return json.loads(manifest.read_text(encoding="utf-8"))["version"]
