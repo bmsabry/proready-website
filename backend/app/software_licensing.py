@@ -132,7 +132,7 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
         "allow_offline_file": True,
         "price_setting": "STRIPE_PRICE_P3DW_SHOP_YEARLY",
         "description": (
-            "Annual 5-seat fabrication shop & engineering team pack (saves 2 months vs. "
+            "Annual 5-seat fabrication shop & engineering team pack (saves over 2 months vs. "
             "monthly; online seats re-validate every 30 days + 7-day offline grace) with "
             "offline .p3dwlic activation and managed no_external_network egress controls "
             "for air-gapped workstations."
@@ -142,7 +142,7 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
         "code": "perpetual",
         "product": "pro3dworks",
         "tier": "perpetual",
-        "label": "Perpetual v3 (One-Time — Own Forever)",
+        "label": "Perpetual v3 (One-Time)",
         "short_label": "Perpetual v3",
         "amount_cents": 59900,
         "regular_cents": 59900,
@@ -152,7 +152,8 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
         "allow_offline_file": True,
         "price_setting": "STRIPE_PRICE_P3DW_PERPETUAL",
         "description": (
-            "Own Pro3DWorks v3.x permanently (+ 12 months of updates, up to 3 workstations). "
+            "Pay once and keep every Pro3DWorks v3.x build released during your 12 months of "
+            "updates, permanently (up to 3 workstations). "
             "Online-activated keys re-validate every 30 days (+7-day grace); request a signed "
             ".p3dwlic file for permanent air-gapped workstations with zero internet."
         ),

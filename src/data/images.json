@@ -80,6 +80,12 @@
     "src": "/img/Micro_Gas_Turbine_Design_Infographic_v2-941.webp",
     "srcset": "/img/Micro_Gas_Turbine_Design_Infographic_v2-480.webp 480w, /img/Micro_Gas_Turbine_Design_Infographic_v2-800.webp 800w, /img/Micro_Gas_Turbine_Design_Infographic_v2-941.webp 941w"
   },
+  "/MohamedSabri.jpg": {
+    "w": 480,
+    "h": 480,
+    "src": "/img/MohamedSabri-480.webp",
+    "srcset": "/img/MohamedSabri-96.webp 96w, /img/MohamedSabri-240.webp 240w, /img/MohamedSabri-480.webp 480w"
+  },
   "/New_HighPerformance_Data_Acquisition_System.jpg": {
     "w": 2752,
     "h": 1536,

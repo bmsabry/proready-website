@@ -48,6 +48,7 @@ const CONTENT_WIDTHS = [480, 800, 1280, 1600];
 const SMALL_WIDTHS = [96, 240, 480];
 const SMALL_IMAGES = new Set([
   'Logo.jpg', 'Adam.jpg', 'Ammar.jpg', 'Bakr.png', 'Bassam.jpg', 'John.jpg', 'Sherif.jpg', 'Zaeem.jpg',
+  'MohamedSabri.jpg',
 ]);
 
 // Link-preview image for articles (LinkedIn and X refuse images over 5 MB,

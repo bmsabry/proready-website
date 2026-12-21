@@ -34,6 +34,19 @@ const STATIC_ASSET_PATHS = {
   'pro3dworks-native-kit': '/downloads/Pro3DWorks-Windows-Native-Kit.zip',
 };
 
+// Crawlers, link previewers and uptime monitors that fetch a download URL are
+// not people downloading the software: they still get the file, but they are
+// not counted. robots.txt also asks well-behaved crawlers to stay away.
+// The Android platform group (the phone's model name) is left out of the test,
+// so a model such as CUBOT is never mistaken for a crawler.
+const NON_HUMAN_UA =
+  /bot[\/\-;)]|\bbot\b|crawl|spider|slurp|headlesschrome|facebookexternalhit|lighthouse|preview|uptime|monitor/i;
+
+function isNonHumanUserAgent(ua) {
+  const text = String(ua || '').replace(/^Mozilla\/5\.0 \(Linux; (?:U; )?Android[^)]*\)/i, '');
+  return NON_HUMAN_UA.test(text);
+}
+
 async function lookupAssetPath(slug, waitUntil) {
   const cache = caches.default;
   let res = await cache.match(REGISTRY_URL);
@@ -125,7 +138,8 @@ export async function onRequestGet(context) {
     return new Response('Invalid asset path', { status: 400 });
   }
 
-  waitUntil(
+  const userAgent = request.headers.get('User-Agent') || '';
+  if (!isNonHumanUserAgent(userAgent)) waitUntil(
     fetch(`${API_BASE}/api/track/download`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -137,7 +151,7 @@ export async function onRequestGet(context) {
         timezone: cf.timezone || '',
         colo: cf.colo || '',
         referrer: request.headers.get('Referer') || '',
-        user_agent: request.headers.get('User-Agent') || '',
+        user_agent: userAgent,
       }),
     }).catch(() => {})
   );

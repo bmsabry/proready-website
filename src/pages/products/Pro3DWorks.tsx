@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -51,12 +51,12 @@ const GALLERY_TABS: GalleryTab[] = [
   {
     id: 'hero',
     label: '3D CAD & AP242 PMI',
-    badge: '4-GiB OCCT Kernel',
-    src: '/Pro3DWorks_Hero_Assembly.png',
-    alt: 'Pro3DWorks v3.2 Dark Graphite workspace inspecting NIST STEP AP242 CAD geometry with semantic and graphical PMI/GD&T callouts',
-    title: 'Zero-Cloud-Upload 3D STEP, IGES, SolidWorks & NX Inspection',
+    badge: 'STEP AP242',
+    src: '/Pro3DWorks_PMI_Review.png',
+    alt: 'Pro3DWorks PMI / GD&T Review panel listing 8 dimensions, 6 GD&T controls, 3 datums and 23 graphical callouts on the NIST CTC-01 AP242 model, with the callouts drawn on the part',
+    title: 'STEP AP242 PMI & GD&T Review, Entirely on Your PC',
     caption:
-      'Inspect exact B-Rep geometry locally in Studio Light or Graphite Dark themes. Read AP242 semantic + graphical GD&T datums cleanly alongside full assembly trees.',
+      'Read semantic and graphical PMI straight from STEP AP242: dimensions, GD&T controls, datums and graphical callouts, each with its source entity reference. Isolate any callout on the model, with exact B-Rep geometry for STEP, IGES and BREP files.',
   },
   {
     id: 'stackup',
@@ -70,23 +70,23 @@ const GALLERY_TABS: GalleryTab[] = [
   },
   {
     id: 'machining',
-    label: 'Machining & Native Bridge',
-    badge: 'Local Native Helper',
+    label: 'CNC Readiness',
+    badge: '6 Setups Compared',
     src: '/Pro3DWorks_Native_CAD.png',
     alt: 'Pro3DWorks CNC Machining Readiness workspace screening 6-direction 3-axis tool access, deep pockets, and stock bounds in Graphite theme',
-    title: '6-Direction 3-Axis CNC Readiness + Bundled SolidWorks & NX Native Bridge',
+    title: '6-Direction 3-Axis CNC Readiness Screening',
     caption:
-      'Screen deep pockets, cutter reach, and stock bounding boxes locally—and install the guided Native Bridge wizard inside File to open .SLDPRT, .SLDASM, and Siemens NX .prt assemblies locally.',
+      'Declare machine travel, cutter diameter, flute length and tool reach, then screen stock bounds, deep pockets and access from all six spindle directions. Nothing is uploaded and the model is not modified.',
   },
   {
     id: 'section',
-    label: 'Triad Section & Caps',
-    badge: 'Live Dh & Area',
+    label: 'Section View',
+    badge: 'Capped Cut',
     src: '/Pro3DWorks_Section_View.png',
-    alt: 'Pro3DWorks 3-plane triad cross-section view with solid hatched polygon caps and live hydraulic diameter readouts',
-    title: 'SolidWorks-Style 3-Plane Section Triad & Hatched Polygon Caps',
+    alt: 'Pro3DWorks Section view panel with plane, offset, two tilt sliders and cap faces switched on, cutting the NIST CTC-01 part',
+    title: 'Section Any Model with Capped Faces',
     caption:
-      'Slide and tilt up to 3 independent section planes, compute live cut area and hydraulic diameter Dh, exclude fasteners cleanly, and export 1:1 2D SVG profiles.',
+      'Cut on X, Y, Z or the view plane, slide the offset, tilt the plane on two axes, flip the side and cap the faces. Measure and mass properties keep working on the full solid. Switch on a second and third plane for triad sectioning with hatched caps, cut area and hydraulic diameter Dh. Section view is a Pro tool, included in the 15-day trial.',
   },
   {
     id: 'printability',
@@ -102,8 +102,8 @@ const GALLERY_TABS: GalleryTab[] = [
 
 const COMPARISON_ROWS = [
   {
-    feature: 'Single-Part RFQ Intake (PCA OBB stock, withhold-never-zero mass, free questions)',
-    pro3d: 'Free tier + HTML Pro',
+    feature: 'Single-Part RFQ Intake (tightest stock envelope, verified volume and mass, customer questions)',
+    pro3d: 'Free · reports in Pro',
     legacyPdf: false,
     cadSeat: 'Manual',
     onlinePdf: 'Cloud risk',
@@ -152,7 +152,7 @@ const COMPARISON_ROWS = [
   },
   {
     feature: 'Founding Annual Price',
-    pro3d: '$249 / yr ($29/mo)',
+    pro3d: '$249 / yr or $29 / mo',
     legacyPdf: '$300–$500 / yr',
     cadSeat: '$1,500–$4,500+ / yr',
     onlinePdf: '$120–$240 / yr',
@@ -166,15 +166,15 @@ const FAQS = [
   },
   {
     q: 'What happens on Day 16 if I do not buy a license yet?',
-    a: 'Pro3DWorks gracefully transitions to Free Basic 3D Viewer & Intake mode. Forever free: open STEP, IGES, STL, GLB, and OBJ models offline, measure and run quality/mass checks, run Single-Part RFQ Intake & copy customer questions, and inspect PDFs/DXFs in Waterjet 2D Studio Preflight. Pro tools—Feature-Level CNC DFM, Evidence-Linked Release Review, Waterjet .DXF/.DWG/QA export, self-contained HTML Screening & Review Reports, .p3dproject saves, SolidWorks/NX & Parasolid decoding, 3-Plane Section Pro, Interference, Draft, Printability, CNC Readiness, AP242 PMI, Stack-Up, Photoreal 4K, and BYOK AI Engineer—pause until you activate a paid key.',
+    a: 'Pro3DWorks continues as the Free Basic Viewer. Forever free: open STEP, IGES, STL, GLB, and OBJ models offline, measure and run quality/mass checks, run Single-Part RFQ Intake & copy customer questions, and inspect PDFs/DXFs in Waterjet 2D Studio Preflight. Pro tools (Feature-Level CNC DFM, Evidence-Linked Release Review, Waterjet .DXF/.DWG/QA export, self-contained HTML Screening & Review Reports, .p3dproject saves, SolidWorks/NX & Parasolid decoding, 3-Plane Section Pro, Interference, Draft, Printability, CNC Readiness, AP242 PMI, Stack-Up, Photoreal 4K, and BYOK AI Engineer) pause until you activate a paid key.',
   },
   {
     q: 'How is money collected through Stripe and when am I charged?',
-    a: 'Nothing is charged automatically during your trial. Whenever you choose a plan on this page or click Upgrade inside the app, Stripe Checkout securely collects payment upfront (card, Google Pay/Apple Pay/Link, or company Tax ID/VAT) for Pro Monthly ($29/mo), Pro Yearly ($249/yr), Shop Team 5-Pack ($149/mo or $1,390/yr), or Perpetual v3.x ($599 one-time). Subscriptions renew on Stripe unless cancelled anytime in the Customer Billing Portal.',
+    a: 'Nothing is charged automatically during your trial. Whenever you choose a plan on this page or click Upgrade inside the app, Stripe Checkout takes payment at purchase by card, Apple Pay, Google Pay or Link (you can add a company Tax ID / VAT number so it appears on your receipt) for Pro Monthly ($29/mo), Pro Yearly ($249/yr), Shop Team 5-Pack ($149/mo or $1,390/yr), or Perpetual v3.x ($599 one-time). Subscriptions renew on Stripe unless cancelled anytime in the Customer Billing Portal.',
   },
   {
     q: 'How are SolidWorks (.SLDPRT/.SLDASM) and Siemens NX (.prt) viewers included?',
-    a: 'The Windows desktop installer bundles the Pro3DWorks Native Bridge server and guided setup wizard (File → Setup SolidWorks & NX Native Viewer…). Because Pro3DWorks strictly honors third-party licensing, running that 1-click wizard prompts you once to review and accept NVIDIA usd-convert-cad terms (typing I ACCEPT) so native decoding stays 100% local on your PC without redistributing proprietary runtime files.',
+    a: 'The Windows installer includes the Pro3DWorks Native Bridge and a guided setup (File → Setup SolidWorks & NX Native Viewer…). The one-time setup checks for Node.js 20+ and Python 3.12 (and offers to install them), shows the NVIDIA usd-convert-cad license terms, and installs that converter on your PC once you type I ACCEPT. Setup needs an internet connection once; after that, SolidWorks and NX files are decoded on your own computer as viewing geometry for measuring, sectioning and review, and are never uploaded. Native SolidWorks and NX decoding is a Pro tool (15-day trial or paid license).',
   },
   {
     q: 'Can our air-gapped shop floor computer run Pro3DWorks offline?',
@@ -182,9 +182,32 @@ const FAQS = [
   },
 ];
 
+/** One comparison-table value: a Yes/No icon (with a text alternative for
+ * screen readers and text extractors) or the literal text. */
+function ComparisonCell({ value, ours = false }: { value: string | boolean; ours?: boolean }) {
+  if (value === true) {
+    const Icon = ours ? CheckCircle2 : Check;
+    return (
+      <>
+        <Icon className={`w-4 h-4 ${ours ? 'text-emerald-400' : 'text-slate-400'}`} aria-hidden="true" />
+        <span className="sr-only">Yes</span>
+      </>
+    );
+  }
+  if (value === false) {
+    return (
+      <>
+        <X className="w-4 h-4 text-slate-500" aria-hidden="true" />
+        <span className="sr-only">No</span>
+      </>
+    );
+  }
+  return <>{value}</>;
+}
+
 export default function Pro3DWorksProduct() {
   usePageMeta(
-    'Pro3DWorks v3.2 — CNC DFM, Evidence-Linked Release Review, RFQ Intake & Waterjet CAD',
+    'Pro3DWorks v3.2: RFQ Intake, CNC DFM & Waterjet DXF/DWG for Windows',
     'Screen single-part STEP/IGES RFQs with feature-level CNC DFM, run evidence-linked STEP/Drawing/BOM Release Review with human sign-off, verify incoming DXFs, open SolidWorks & NX locally, and enforce IT-managed offline policy on Windows x64.',
     {
       image: 'https://proreadyengineer.com/Pro3DWorks_Hero_Assembly.png',
@@ -195,11 +218,17 @@ export default function Pro3DWorksProduct() {
         softwareVersion: highlightsData.version,
         operatingSystem: 'Windows 10, Windows 11 (x64)',
         applicationCategory: 'DesignApplication',
+        image: 'https://proreadyengineer.com/Pro3DWorks_Hero_Assembly.png',
+        url: 'https://proreadyengineer.com/products/pro3dworks',
         offers: {
-          '@type': 'Offer',
-          price: '249.00',
+          '@type': 'AggregateOffer',
+          lowPrice: '29.00',
+          highPrice: '1390.00',
+          offerCount: 5,
           priceCurrency: 'USD',
-          description: 'Founding Launch Pro Yearly license (15-day free trial included)',
+          url: 'https://proreadyengineer.com/products/pro3dworks#pricing',
+          description:
+            'Pro $29/month or $249/year, Shop / Team 5-Pack $149/month or $1,390/year, Perpetual v3.x $599 one-time. 15-day free Pro trial, no card required.',
         },
         publisher: {
           '@type': 'Organization',
@@ -215,6 +244,9 @@ export default function Pro3DWorksProduct() {
   const [buyerEmail, setBuyerEmail] = useState<string>('');
   const [busyPlan, setBusyPlan] = useState<string | null>(null);
   const [checkoutError, setCheckoutError] = useState<string>('');
+  const [checkoutSlow, setCheckoutSlow] = useState<boolean>(false);
+  const checkoutErrorRef = useRef<HTMLDivElement>(null);
+  const checkoutSlowRef = useRef<HTMLParagraphElement>(null);
 
   // Billing portal state
   const [portalInput, setPortalInput] = useState<string>('');
@@ -259,13 +291,33 @@ export default function Pro3DWorksProduct() {
     return { annualHours, annualDollars, multiple, paybackDays };
   }, [drawingsPerWeek, minsSavedPerDrawing, hourlyRate]);
 
+  function showCheckoutError(message: string) {
+    setCheckoutError(message);
+  }
+
+  // The checkout message and the "connecting" hint sit above the pricing
+  // cards. Scroll to them once React has rendered them, so a failed or slow
+  // Buy click never looks like a dead button.
+  useEffect(() => {
+    const el = checkoutError
+      ? checkoutErrorRef.current
+      : checkoutSlow
+        ? checkoutSlowRef.current
+        : null;
+    el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [checkoutError, checkoutSlow]);
+
   async function startStripeCheckout(planCode: string) {
     setCheckoutError('');
+    setCheckoutSlow(false);
     if (!API_BASE) {
-      setCheckoutError('Online checkout service URL is not configured in this preview build.');
+      showCheckoutError('Online checkout service URL is not configured in this preview build.');
       return;
     }
     setBusyPlan(planCode);
+    const controller = new AbortController();
+    const slowTimer = window.setTimeout(() => setCheckoutSlow(true), 6000);
+    const abortTimer = window.setTimeout(() => controller.abort(), 75000);
     try {
       const payload: Record<string, unknown> = {
         product: 'pro3dworks',
@@ -276,20 +328,35 @@ export default function Pro3DWorksProduct() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(apiErrorMessage(data, `Could not start checkout (${res.status}).`));
       }
       if (!data.url) {
-        throw new Error('Checkout session URL missing from server response.');
+        throw new Error('Checkout could not be started. Please try again.');
       }
       window.location.href = String(data.url);
     } catch (e) {
-      setCheckoutError(
-        e instanceof Error ? e.message : 'Unable to start Stripe checkout. Please try again.',
+      const aborted = e instanceof DOMException && e.name === 'AbortError';
+      // fetch() rejects with a TypeError ("Failed to fetch") when the network
+      // or the server cannot be reached at all.
+      const unreachable = e instanceof TypeError;
+      showCheckoutError(
+        aborted
+          ? 'Secure checkout is taking too long to answer. Please try again in a minute, or email info@proreadyengineer.com and we will send you a payment link.'
+          : unreachable
+            ? 'We could not reach secure checkout. Check your connection and try again.'
+            : e instanceof Error
+              ? e.message
+              : 'Unable to start Stripe checkout. Please try again.',
       );
       setBusyPlan(null);
+    } finally {
+      window.clearTimeout(slowTimer);
+      window.clearTimeout(abortTimer);
+      setCheckoutSlow(false);
     }
   }
 
@@ -319,15 +386,10 @@ export default function Pro3DWorksProduct() {
       if (!res.ok) {
         throw new Error(apiErrorMessage(data, `Request failed (${res.status}).`));
       }
-      if (data.url) {
-        window.open(String(data.url), '_blank', 'noopener');
-        setPortalMessage('Opened your Stripe Customer Billing Portal in a new tab.');
-      } else {
-        setPortalMessage(
-          data.message ||
-            'If an active Stripe subscription exists for that email, your secure Billing Portal link has been emailed.',
-        );
-      }
+      setPortalMessage(
+        data.message ||
+          'If a Pro3DWorks purchase exists for that key or email, a secure Billing Portal link has been emailed to the address it was bought with.',
+      );
     } catch (err) {
       setPortalError(err instanceof Error ? err.message : 'Could not reach Billing Portal.');
     } finally {
@@ -386,13 +448,14 @@ export default function Pro3DWorksProduct() {
             </h1>
 
             <p className="text-base sm:text-lg text-slate-300 leading-relaxed mb-7">
-              Screen single-part RFQs before quoting, catch unitless or broken customer DXFs, stop redrawing spline-riddled PDFs, and inspect SolidWorks/NX/STEP assemblies locally—without paying $4,000+ per CAD seat. Pro3DWorks v{highlightsData.version} starts at{' '}
+              Screen single-part RFQs before quoting, catch unitless or broken customer DXFs, stop redrawing spline-riddled PDFs, and inspect SolidWorks/NX/STEP assemblies locally, without a $1,500–$4,500-a-year CAD seat. Pro3DWorks v{highlightsData.version} starts at{' '}
               <strong className="text-white">$29/mo or $249/yr</strong>.
             </p>
 
             <div className="flex flex-wrap gap-3 mb-7">
               <a
                 href="/download/pro3dworks-installer"
+                rel="nofollow"
                 className="btn-primary text-base px-6 py-3.5"
               >
                 <Download className="w-5 h-5" />
@@ -406,10 +469,10 @@ export default function Pro3DWorksProduct() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm text-slate-300">
               {[
-                '15-day full Pro trial → Free Basic Viewer & RFQ Intake forever',
+                '15-day full Pro trial, then the Free Basic Viewer & RFQ Intake for good',
                 'Single-Part RFQ OBB stock envelope + Direct DXF Preflight gate',
                 'Round-trip verified Waterjet AC1015 DWG & SendCutSend R12 DXF',
-                'Bundled SolidWorks & NX Native Bridge + AP242 PMI & Stack-Up',
+                'SolidWorks & NX Native Bridge with guided setup + AP242 PMI & Stack-Up',
               ].map((pt) => (
                 <div key={pt} className="flex items-start gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
@@ -446,18 +509,39 @@ export default function Pro3DWorksProduct() {
           <SectionHeading
             eyebrow="See Inside Pro3DWorks v3"
             title="Real screenshots. Real NIST & fabrication test models."
-            subtitle="Explore every module included in your 15-day free trial—from shop-floor waterjet DWG preparation to deterministic ASME/NIST 1D tolerance stack-ups."
+            subtitle="Explore every module included in your 15-day free trial, from shop-floor waterjet DWG preparation to deterministic NIST-benchmarked 1D tolerance stack-ups."
           />
 
-          <div className="flex flex-wrap justify-center gap-2 mb-6" role="tablist">
+          <div
+            className="flex flex-wrap justify-center gap-2 mb-6"
+            role="tablist"
+            aria-label="Pro3DWorks screenshots"
+            onKeyDown={(e) => {
+              if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+              e.preventDefault();
+              const i = GALLERY_TABS.findIndex((t) => t.id === activeTab.id);
+              const n = GALLERY_TABS.length;
+              const next =
+                e.key === 'Home'
+                  ? GALLERY_TABS[0]
+                  : e.key === 'End'
+                    ? GALLERY_TABS[n - 1]
+                    : GALLERY_TABS[(i + (e.key === 'ArrowRight' ? 1 : -1) + n) % n];
+              setActiveTabId(next.id);
+              document.getElementById(`showcase-tab-${next.id}`)?.focus();
+            }}
+          >
             {GALLERY_TABS.map((tab) => {
               const active = tab.id === activeTab.id;
               return (
                 <button
                   key={tab.id}
+                  id={`showcase-tab-${tab.id}`}
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  aria-controls="showcase-panel"
+                  tabIndex={active ? 0 : -1}
                   onClick={() => setActiveTabId(tab.id)}
                   className={`px-3.5 py-2 rounded-lg text-sm font-medium border transition-colors ${
                     active
@@ -471,7 +555,12 @@ export default function Pro3DWorksProduct() {
             })}
           </div>
 
-          <div className="card p-4 sm:p-6 bg-slate-900/70 border-slate-800">
+          <div
+            id="showcase-panel"
+            role="tabpanel"
+            aria-labelledby={`showcase-tab-${activeTab.id}`}
+            className="card p-4 sm:p-6 bg-slate-900/70 border-slate-800"
+          >
             <div className="rounded-xl overflow-hidden border border-slate-800 bg-slate-950">
               <Img
                 src={activeTab.src}
@@ -493,6 +582,7 @@ export default function Pro3DWorksProduct() {
               </div>
               <a
                 href="/download/pro3dworks-installer"
+                rel="nofollow"
                 className="btn-secondary shrink-0 text-sm py-2.5 px-4"
               >
                 <Download className="w-4 h-4 text-cyan-400" />
@@ -557,27 +647,27 @@ export default function Pro3DWorksProduct() {
               <div className="card p-3 bg-slate-900/80">
                 <Img
                   src="/Pro3DWorks_Native_CAD.png"
-                  alt="CNC Machining Readiness screening and local native SolidWorks/NX environment in Graphite theme"
+                  alt="Pro3DWorks CNC Machining Readiness panel screening the NIST CTC-03 test part for 3-axis tool access in the Graphite theme"
                   className="w-full h-auto rounded-xl"
                 />
               </div>
             </div>
             <div className="lg:col-span-5 min-w-0 order-1 lg:order-2">
               <div className="eyebrow mb-3">
-                <Cpu className="w-3.5 h-3.5" /> SolidWorks &amp; Siemens NX Included Setup
+                <Cpu className="w-3.5 h-3.5" /> SolidWorks &amp; Siemens NX on Your Own PC
               </div>
               <h3 className="text-2xl sm:text-3xl font-bold text-white mb-4">
-                Bundled Local SolidWorks &amp; NX Native Viewer — Zero Cloud Leaks
+                Local SolidWorks &amp; NX Native Viewer: Your Files Stay on Your PC
               </h3>
               <p className="text-slate-300 leading-relaxed mb-5">
-                Every Pro3DWorks v3 Windows installer ships the local CAD Translation Bridge inside the app bundle. Open client assemblies directly on your workstation:
+                Every Pro3DWorks v3 installer includes the Native Bridge and a guided setup. Run it once, then open client parts and assemblies directly on your workstation:
               </p>
               <ul className="space-y-2.5 text-sm text-slate-200">
                 {[
-                  'Direct browser-kernel support for STEP AP203/214/242, IGES, BREP, Parasolid, STL, 3MF & GLB (4-GiB WASM ceiling)',
-                  'Legacy SolidWorks (.SLDPRT/.SLDASM) saved-display preview works right out of the box',
-                  'File → Setup SolidWorks & NX Native Viewer configures NVIDIA usd-convert-cad locally with your explicit opt-in consent',
-                  'Supports modern & legacy SolidWorks parts/assemblies plus Siemens NX .prt natively on localhost with cryptographic session tokens',
+                  'Opens STEP AP203/214/242, IGES, BREP, Parasolid, STL, 3MF & GLB directly',
+                  'SolidWorks (.SLDPRT/.SLDASM) saved-display previews work right out of the box',
+                  'File → Setup SolidWorks & NX Native Viewer installs NVIDIA usd-convert-cad on your PC after you accept its license terms (one-time setup; needs Node.js 20+, Python 3.12 and an internet connection, and offers to install both)',
+                  'Opens current and legacy SolidWorks parts and assemblies and Siemens NX .prt files as viewing geometry for measuring, sectioning and review, decoded entirely on your PC',
                 ].map((item) => (
                   <li key={item} className="flex items-start gap-2.5">
                     <Check className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
@@ -602,7 +692,7 @@ export default function Pro3DWorksProduct() {
               </p>
               <ul className="space-y-2.5 text-sm text-slate-200">
                 {[
-                  'Single-Part RFQ Intake: PCA Oriented Bounding Box stock envelope vs AABB, watertight volume & mass (explicitly withheld rather than zero on invalid/unverified inputs), separate PDF tracking & free customer clarification questions',
+                  'Single-Part RFQ Intake: tightest oriented stock envelope next to the axis-aligned box, watertight volume and mass shown only when the geometry verifies, drawing attachment tracking, and ready-to-send customer clarification questions',
                   'NIST-benchmarked 1D linear loop stack-up solver: Worst-Case, RSS, and 20k+ Monte Carlo',
                   'AP242 semantic & graphical GD&T datum isolation with explicit face/entity provenance',
                   '3-plane Triad Sectioning with solid hatched caps, cut area & hydraulic diameter Dh',
@@ -722,32 +812,33 @@ export default function Pro3DWorksProduct() {
             <p className="text-sm text-slate-300 mb-5">
               One focused tool replacing both standalone PDF-to-DWG utilities and expensive viewer-only CAD seat renewals.
             </p>
+            <p className="sm:hidden text-xs text-slate-400 -mt-3 mb-2">Swipe the table sideways to compare →</p>
             <div className="overflow-x-auto max-w-full card">
               <table className="w-full text-left text-sm">
                 <thead className="bg-slate-900/95 border-b border-slate-800 text-xs uppercase tracking-wider text-slate-400">
                   <tr>
-                    <th className="py-3.5 px-4">Capability</th>
-                    <th className="py-3.5 px-4 text-cyan-300">Pro3DWorks v3</th>
-                    <th className="py-3.5 px-4">PDF Utilities</th>
-                    <th className="py-3.5 px-4">MCAD Seat</th>
-                    <th className="py-3.5 px-4">Web Converters</th>
+                    <th scope="col" className="py-3.5 px-4">Capability</th>
+                    <th scope="col" className="py-3.5 px-4 text-cyan-300">Pro3DWorks v3</th>
+                    <th scope="col" className="py-3.5 px-4">PDF Utilities</th>
+                    <th scope="col" className="py-3.5 px-4">MCAD Seat</th>
+                    <th scope="col" className="py-3.5 px-4">Web Converters</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 text-slate-300">
                   {COMPARISON_ROWS.map((row) => (
                     <tr key={row.feature} className="hover:bg-slate-900/40">
-                      <td className="py-3 px-4 font-medium text-slate-200">{row.feature}</td>
+                      <th scope="row" className="py-3 px-4 text-left font-medium text-slate-200">{row.feature}</th>
                       <td className="py-3 px-4 font-semibold text-emerald-300">
-                        {row.pro3d === true ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : row.pro3d}
+                        <ComparisonCell value={row.pro3d} ours />
                       </td>
                       <td className="py-3 px-4 text-slate-400">
-                        {row.legacyPdf === false ? <X className="w-4 h-4 text-slate-600" /> : row.legacyPdf}
+                        <ComparisonCell value={row.legacyPdf} />
                       </td>
                       <td className="py-3 px-4 text-slate-400">
-                        {row.cadSeat === true ? <Check className="w-4 h-4 text-slate-400" /> : row.cadSeat}
+                        <ComparisonCell value={row.cadSeat} />
                       </td>
                       <td className="py-3 px-4 text-slate-400">
-                        {row.onlinePdf === false ? <X className="w-4 h-4 text-slate-600" /> : row.onlinePdf}
+                        <ComparisonCell value={row.onlinePdf} />
                       </td>
                     </tr>
                   ))}
@@ -772,7 +863,7 @@ export default function Pro3DWorksProduct() {
               {
                 step: '01 · Day 0',
                 title: 'Install Windows x64 App',
-                body: `Download Pro3DWorks-Setup-x64.exe (${installerSize.startsWith('~') ? installerSize : `~${installerSize}`}) with zero credit card. Bundled local SolidWorks & NX Native Bridge setup sits right in the File menu.`,
+                body: `Download Pro3DWorks-Setup-x64.exe (${installerSize.startsWith('~') ? installerSize : `~${installerSize}`}) with zero credit card. The SolidWorks & NX Native Bridge setup is in the File menu.`,
               },
               {
                 step: '02 · Days 1–15',
@@ -782,12 +873,12 @@ export default function Pro3DWorksProduct() {
               {
                 step: '03 · Anytime',
                 title: 'Stripe Checkout + Key Delivery',
-                body: 'When ready, pick Pro, Shop Team, or Perpetual below (or click Upgrade in-app). Stripe charges safely at checkout, emails your P3DW- key immediately, and unlocks 1-click activation.',
+                body: 'When ready, pick Pro, Shop Team, or Perpetual below (or click Upgrade in-app). Stripe takes payment at checkout. Your P3DW- key appears on screen and arrives by email within moments; paste it into the app to activate.',
               },
               {
-                step: '04 · Day 16 Fallback',
-                title: 'Free Basic 3D Viewer Forever',
-                body: 'Never lose access to your work: if a trial ends without purchase, Pro3DWorks smoothly switches to Free Basic 3D Viewing & PDF preview—or upgrade anytime via Stripe.',
+                step: '04 · Day 16 Onward',
+                title: 'Free Basic Viewer Forever',
+                body: 'When the trial ends without a purchase, Pro3DWorks continues as the Free Basic Viewer: open and measure STEP, IGES, STL, GLB and OBJ models, run Single-Part RFQ Intake, and preview PDFs and DXFs in Waterjet Studio. Upgrade whenever you are ready.',
               },
             ].map((card) => (
               <Reveal key={card.step} className="card p-6 bg-slate-900/70">
@@ -816,6 +907,7 @@ export default function Pro3DWorksProduct() {
             <div className="inline-flex items-center p-1 rounded-xl bg-slate-900 border border-slate-800">
               <button
                 type="button"
+                aria-pressed={annualBilling}
                 onClick={() => setAnnualBilling(true)}
                 className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors ${
                   annualBilling
@@ -823,10 +915,11 @@ export default function Pro3DWorksProduct() {
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
-                Annual (Save ~28%)
+                Annual (save up to 28%)
               </button>
               <button
                 type="button"
+                aria-pressed={!annualBilling}
                 onClick={() => setAnnualBilling(false)}
                 className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors ${
                   !annualBilling
@@ -851,14 +944,23 @@ export default function Pro3DWorksProduct() {
                 value={buyerEmail}
                 onChange={(e) => setBuyerEmail(e.target.value)}
                 placeholder="engineer@yourshop.com"
-                className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3.5 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+                className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3.5 py-2 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-cyan-500"
               />
             </div>
 
             {checkoutError && (
-              <div className="w-full rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 text-sm px-4 py-3 text-center">
+              <div
+                ref={checkoutErrorRef}
+                role="alert"
+                className="w-full rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 text-sm px-4 py-3 text-center"
+              >
                 {checkoutError}
               </div>
+            )}
+            {checkoutSlow && (
+              <p ref={checkoutSlowRef} className="text-sm text-slate-300 text-center" role="status">
+                Connecting to secure checkout. This can take up to a minute.
+              </p>
             )}
           </div>
 
@@ -868,12 +970,12 @@ export default function Pro3DWorksProduct() {
             <div className="card p-6 flex flex-col justify-between bg-slate-900/50">
               <div>
                 <span className="text-xs font-mono uppercase tracking-wider text-slate-400">
-                  Day 16+ Fallback
+                  Free Forever
                 </span>
-                <h3 className="text-xl font-bold text-white mt-1">Free Basic 3D Viewer</h3>
+                <h3 className="text-xl font-bold text-white mt-1">Free Basic Viewer</h3>
                 <div className="mt-4 flex items-baseline gap-2">
                   <span className="text-4xl font-bold text-white">$0</span>
-                  <span className="text-sm text-slate-400">forever after 15d trial</span>
+                  <span className="text-sm text-slate-400">after your 15-day Pro trial</span>
                 </div>
                 <p className="text-xs text-slate-400 mt-2 mb-5">
                   Included in every installer with zero card required.
@@ -894,6 +996,7 @@ export default function Pro3DWorksProduct() {
               </div>
               <a
                 href="/download/pro3dworks-installer"
+                rel="nofollow"
                 className="btn-secondary w-full text-sm py-2.5"
               >
                 <Download className="w-4 h-4 text-cyan-400" />
@@ -931,8 +1034,8 @@ export default function Pro3DWorksProduct() {
                     'OMAX Q1–Q5 & SendCutSend R12 presets + Topology Doctor',
                     'Self-contained HTML Review & RFQ Screening Reports + .p3dproject saves',
                     'Feature-Level 3-Axis CNC DFM & Evidence-Linked Release Review (STEP / Drawing / BOM with human sign-off)',
-                    'Bundled SolidWorks (.SLDPRT/.SLDASM), NX (.prt) & Parasolid XT readers + 3-Plane Section, AP242 PMI & Stack-Up',
-                    'Photoreal 4K, AI Engineer (incl. RFQ Intake, CNC DFM, Release Review & DXF Preflight tools) & seat transfer (30d check-in + 7d offline grace)',
+                    'SolidWorks (.SLDPRT/.SLDASM), NX (.prt) & Parasolid XT readers + 3-Plane Section, AP242 PMI & Stack-Up',
+                    'Photoreal 4K, AI Engineer (incl. RFQ Intake, CNC DFM, Release Review & DXF Preflight tools) & seat transfer',
                   ].map((f) => (
                     <li key={f} className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
@@ -949,7 +1052,7 @@ export default function Pro3DWorksProduct() {
               >
                 <CreditCard className="w-4 h-4" />
                 {busyPlan === proPlanCode
-                  ? 'Redirecting to Stripe…'
+                  ? 'Connecting to Stripe…'
                   : `Buy Pro (${annualBilling ? '$249/yr' : '$29/mo'})`}
               </button>
             </div>
@@ -996,7 +1099,7 @@ export default function Pro3DWorksProduct() {
               >
                 <CreditCard className="w-4 h-4 text-blue-400" />
                 {busyPlan === shopPlanCode
-                  ? 'Redirecting to Stripe…'
+                  ? 'Connecting to Stripe…'
                   : `Buy Shop 5-Pack (${annualBilling ? '$1,390/yr' : '$149/mo'})`}
               </button>
             </div>
@@ -1005,7 +1108,7 @@ export default function Pro3DWorksProduct() {
             <div className="card p-6 flex flex-col justify-between bg-slate-900/75 border-amber-500/30">
               <div>
                 <span className="text-xs font-mono uppercase tracking-wider text-amber-300">
-                  Own v3.x Outright
+                  Pay Once, Keep It
                 </span>
                 <h3 className="text-xl font-bold text-white mt-1">Perpetual v3.x License</h3>
                 <div className="mt-4 flex items-baseline gap-2">
@@ -1013,11 +1116,11 @@ export default function Pro3DWorksProduct() {
                   <span className="text-sm text-slate-300">one-time</span>
                 </div>
                 <p className="text-xs text-amber-200/80 mt-2 mb-5">
-                  No recurring subscription · 3 workstations + 1 yr updates
+                  No subscription · 3 workstations · 12 months of updates
                 </p>
                 <ul className="space-y-2.5 text-sm text-slate-200 mb-6">
                   {[
-                    'Pay once via Stripe — own Pro3DWorks v3.x permanently with 1 year of updates',
+                    'Pay once via Stripe and keep every v3.x build released during your 12 months of updates, for good',
                     'All Pro Waterjet, SolidWorks/NX, PMI, Stack-Up & AI tools',
                     'Online-activated keys re-validate every 30 days (+7-day offline grace)',
                     'Request a signed .p3dwlic offline license file for permanent air-gapped workstations',
@@ -1036,7 +1139,7 @@ export default function Pro3DWorksProduct() {
                 className="btn-secondary w-full text-sm py-2.5 border-amber-500/40 hover:border-amber-400 disabled:opacity-60"
               >
                 <ShieldCheck className="w-4 h-4 text-amber-400" />
-                {busyPlan === 'perpetual' ? 'Redirecting to Stripe…' : 'Buy Perpetual ($599)'}
+                {busyPlan === 'perpetual' ? 'Connecting to Stripe…' : 'Buy Perpetual ($599)'}
               </button>
             </div>
           </div>
@@ -1055,7 +1158,7 @@ export default function Pro3DWorksProduct() {
                   Already purchased? Manage invoices, cards, or cancel anytime.
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-300 mt-1">
-                  Enter your <code className="text-cyan-300">P3DW-XXXX-…</code> key for an immediate link, or enter your purchase email to receive a one-click portal link securely in your inbox.
+                  Enter your <code className="text-cyan-300">P3DW-XXXX-…</code> key or your purchase email. We email a secure, one-click Billing Portal link to the address the license was bought with.
                 </p>
               </div>
               <form onSubmit={openBillingPortal} className="md:col-span-6 min-w-0 flex flex-col sm:flex-row gap-2.5">
@@ -1065,7 +1168,7 @@ export default function Pro3DWorksProduct() {
                   value={portalInput}
                   onChange={(e) => setPortalInput(e.target.value)}
                   placeholder="P3DW-XXXX-... or billing@company.com"
-                  className="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+                  className="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-cyan-500"
                 />
                 <button
                   type="submit"
@@ -1073,16 +1176,16 @@ export default function Pro3DWorksProduct() {
                   className="btn-secondary text-sm py-2.5 px-4 shrink-0 disabled:opacity-60"
                 >
                   <ExternalLink className="w-4 h-4 text-cyan-400" />
-                  {portalBusy ? 'Sending…' : 'Billing Portal'}
+                  {portalBusy ? 'Sending…' : 'Email Portal Link'}
                 </button>
               </form>
             </div>
             {portalMessage && (
-              <p className="mt-3 text-sm text-emerald-300 flex items-center gap-2">
+              <p role="status" className="mt-3 text-sm text-emerald-300 flex items-center gap-2">
                 <FileCheck2 className="w-4 h-4 shrink-0" /> {portalMessage}
               </p>
             )}
-            {portalError && <p className="mt-3 text-sm text-red-300">{portalError}</p>}
+            {portalError && <p role="alert" className="mt-3 text-sm text-red-300">{portalError}</p>}
           </div>
         </div>
       </section>
@@ -1105,7 +1208,11 @@ export default function Pro3DWorksProduct() {
             </Link>
           </div>
 
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div
+            className={`grid md:grid-cols-2 gap-5 ${
+              highlightsData.highlights.length % 3 === 0 ? 'lg:grid-cols-3' : ''
+            }`}
+          >
             {highlightsData.highlights.map((h) => (
               <div key={h.title} className="card p-5 bg-slate-900/70">
                 <h3 className="text-base font-bold text-cyan-300 mb-2">{h.title}</h3>
@@ -1149,6 +1256,7 @@ export default function Pro3DWorksProduct() {
                   <button
                     type="button"
                     aria-expanded={open}
+                    aria-controls={`faq-a-${idx}`}
                     onClick={() => setOpenFaq(open ? null : idx)}
                     className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left"
                   >
@@ -1159,11 +1267,13 @@ export default function Pro3DWorksProduct() {
                       }`}
                     />
                   </button>
-                  {open && (
-                    <div className="px-5 pb-4 text-sm text-slate-300 leading-relaxed border-t border-slate-800/70 pt-3">
-                      {item.a}
-                    </div>
-                  )}
+                  <div
+                    id={`faq-a-${idx}`}
+                    hidden={!open}
+                    className="px-5 pb-4 text-sm text-slate-300 leading-relaxed border-t border-slate-800/70 pt-3"
+                  >
+                    {item.a}
+                  </div>
                 </div>
               );
             })}
