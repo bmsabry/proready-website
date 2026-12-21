@@ -42,7 +42,7 @@ import Img from '../../components/Img';
 // Course code matches the backend Course.code. Start date + seats are now
 // fetched from /api/courses/{code}; the constants below are fallbacks for
 // local preview before the backend is reachable.
-const COURSE_CODE = 'gas-turbine-emissions-mapping-2026-05';
+const COURSE_CODE = 'gas-turbine-emissions-mapping-2027-04';
 const DEFAULT_CAPACITY = 15;
 // Launch seat price and the regular rate it is discounted from. The live
 // price comes from the course record at runtime; this default keeps the
@@ -54,7 +54,7 @@ const LAUNCH_DISCOUNT_LABEL = '45%';
 // Prerender fallback for the cohort start, taken from the build-time snapshot
 // of the live course record (see data/courseSnapshot). The literal is only a
 // last resort for a course the build has never been able to reach.
-const DEFAULT_COHORT_DATE = snapshotStartLabel(COURSE_CODE, 'August 29, 2026');
+const DEFAULT_COHORT_DATE = snapshotStartLabel(COURSE_CODE, 'April 10, 2027');
 
 // Backend endpoints. Set VITE_API_BASE in your deploy env to the Render URL,
 // e.g. https://proreadyengineer-training-api.onrender.com
@@ -228,10 +228,10 @@ const IDEAL_FOR = [
 // nothing here to forget to update. The literals are a last resort only, for a
 // course code the build has never once been able to reach.
 const DEFAULT_DAY_DATES: string[] = snapshotDayLabels(COURSE_CODE, [
-  'August 29, 2026',
-  'August 30, 2026',
-  'September 5, 2026',
-  'September 6, 2026',
+  'April 10, 2027',
+  'April 11, 2027',
+  'April 17, 2027',
+  'April 18, 2027',
 ]);
 
 // The session clock (Bassam's New York start) and ISO day dates for the

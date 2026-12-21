@@ -119,9 +119,6 @@ export default function Products() {
                         </span>{' '}
                         <span className="text-sm text-slate-300">
                           or ${product.startingYearlyPrice}/yr
-                        </span>{' '}
-                        <span className="text-xs text-slate-400 line-through">
-                          ${product.regularMonthlyPrice}/mo
                         </span>
                       </div>
                       <span className="text-xs text-emerald-300 font-medium">

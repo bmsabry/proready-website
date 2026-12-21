@@ -41,13 +41,13 @@ const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.trim() ?
 
 // The flagship's course code, needed before `courses` is declared because its
 // prerender fallbacks are read from the build-time snapshot.
-const FLAGSHIP_CODE = 'gas-turbine-emissions-mapping-2026-05';
+const FLAGSHIP_CODE = 'gas-turbine-emissions-mapping-2027-04';
 const FLAGSHIP_SNAPSHOT = courseSnapshot(FLAGSHIP_CODE);
 
 // The Micro Gas Turbine Design live cohort — the live edition of the
 // on-demand programme below, advertised with the same card format as the
 // flagship cohort.
-const MGT_LIVE_CODE = 'micro-gas-turbine-design-2026-10';
+const MGT_LIVE_CODE = 'micro-gas-turbine-design-2027-05';
 const MGT_LIVE_SNAPSHOT = courseSnapshot(MGT_LIVE_CODE);
 // The recorded (self-paced) edition of the same course. Its live price is
 // fetched from the academy catalog; the constant is the prerender fallback.
@@ -69,7 +69,7 @@ const courses = [
     level: "Beginner to Expert",
     attendees: "Registration open",
     description: "De-mystify DLE combustion. Master the dynamics corridor, emissions mapping strategy, and flex-fuel troubleshooting from first principles to expert level. No prior gas turbine knowledge required.",
-    nextDate: snapshotStartLabel(FLAGSHIP_CODE, "August 29, 2026"),
+    nextDate: snapshotStartLabel(FLAGSHIP_CODE, "April 10, 2027"),
     slug: "gas-turbine-emissions-mapping",
     code: FLAGSHIP_CODE,
     featured: true
@@ -84,7 +84,7 @@ const courses = [
     level: "Design-Focused",
     attendees: "Registration open",
     description: "Design a single-shaft turbojet end to end, live with the instructor: architecture, centrifugal compressor, evaporative combustor, axial turbine, compressor maps, CFD and combustor analysis. Seven sessions of four hours over consecutive business days, with lifetime access to the complete recorded course included.",
-    nextDate: snapshotStartLabel(MGT_LIVE_CODE, "October 1, 2026"),
+    nextDate: snapshotStartLabel(MGT_LIVE_CODE, "May 4, 2027"),
     slug: "micro-gas-turbine-design-live",
     code: MGT_LIVE_CODE,
     featured: false

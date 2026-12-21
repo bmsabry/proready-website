@@ -137,9 +137,11 @@ function App() {
               <Route path="/training" element={<Training />} />
               <Route path="/training/gas-turbine-emissions-mapping" element={<GasTurbineEmissionsMapping />} />
               <Route path="/training/gas-turbine-emissions-mapping-2026-05" element={<EmissionsCohortRedirect />} />
+              <Route path="/training/gas-turbine-emissions-mapping-2027-04" element={<EmissionsCohortRedirect />} />
               <Route path="/training/micro-gas-turbine-design" element={<MicroGasTurbineDesign />} />
               <Route path="/training/micro-gas-turbine-design-live" element={<MicroGasTurbineDesignLive />} />
               <Route path="/training/micro-gas-turbine-design-2026-10" element={<MgtCohortRedirect />} />
+              <Route path="/training/micro-gas-turbine-design-2027-05" element={<MgtCohortRedirect />} />
               <Route path="/learn" element={<LearnDashboard />} />
               <Route path="/learn/signin" element={<LearnSignIn />} />
               <Route path="/learn/welcome" element={<LearnWelcome />} />

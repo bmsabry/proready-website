@@ -13,7 +13,6 @@ export type SoftwareProduct = {
   trialDays: number;
   startingMonthlyPrice: number;
   startingYearlyPrice: number;
-  regularMonthlyPrice: number;
   perpetualPrice: number;
   heroImage: string;
   heroAlt: string;
@@ -42,7 +41,6 @@ export const PRODUCTS: SoftwareProduct[] = [
     trialDays: 15,
     startingMonthlyPrice: 29,
     startingYearlyPrice: 249,
-    regularMonthlyPrice: 39,
     perpetualPrice: 599,
     heroImage: '/Pro3DWorks_Hero_Assembly.png',
     heroAlt: 'Pro3DWorks v3.2 in the Graphite theme reviewing STEP AP242 PMI and GD&T on the NIST CTC-01 model',

@@ -409,10 +409,8 @@ export default function Pro3DWorksProduct() {
             <Sparkles className="w-3.5 h-3.5" /> Founding Launch Promo
           </span>
           <span className="text-slate-200">
-            Lock in <strong className="text-white">Pro at $29/mo</strong>{' '}
-            <span className="line-through text-slate-400">$39</span> or{' '}
-            <strong className="text-white">$249/yr</strong>{' '}
-            <span className="line-through text-slate-400">$349</span> — includes full{' '}
+            Lock in <strong className="text-white">Pro at $29/mo</strong> or{' '}
+            <strong className="text-white">$249/yr</strong> — includes full{' '}
             <strong className="text-emerald-300">15-Day No-Card Free Trial</strong>
           </span>
           <a
@@ -1020,9 +1018,6 @@ export default function Pro3DWorksProduct() {
                   </span>
                   <span className="text-sm text-slate-300">
                     /{annualBilling ? 'year' : 'month'}
-                  </span>
-                  <span className="text-sm text-slate-400 line-through">
-                    ${annualBilling ? '349' : '39'}
                   </span>
                 </div>
                 <p className="text-xs text-cyan-200/80 mt-2 mb-5">
