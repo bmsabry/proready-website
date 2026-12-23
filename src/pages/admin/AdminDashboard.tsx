@@ -33,6 +33,7 @@ import {
   type SupportStats,
   type ViewState,
 } from './lib';
+import { usePageMeta } from '../../lib/meta';
 import { Notice } from './ui';
 import OverviewPage from './OverviewPage';
 import CoursesPage from './CoursesPage';
@@ -66,6 +67,7 @@ const NAV: { page: ViewState['page']; label: string; icon: LucideIcon }[] = [
 ];
 
 export default function AdminDashboard() {
+  usePageMeta('Admin', 'ProReadyEngineer administration.', { noindex: true });
   const navigate = useNavigate();
   const [view, setView] = useState<ViewState>(() =>
     typeof window === 'undefined' ? { page: 'overview' } : parseHash(window.location.hash),

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
   BadgeCheck,
@@ -600,6 +600,17 @@ function CompForm({
 
 // ----- Candidate card ------------------------------------------------------------
 
+/** What is wrong with a date-and-time box, or '' when it holds a usable time.
+ *  The browser reports a half-filled box (AM/PM left blank, say) as empty, so
+ *  a button that simply waits for a value looks broken: say what is missing. */
+function timeProblem(box: HTMLInputElement | null, value: string): string {
+  if (box?.validity.badInput)
+    return 'The time is not complete. Fill in every part of the box: month, day, year, hour, minutes and AM or PM.';
+  if (!value) return 'Choose the new date and time first, including AM or PM.';
+  if (new Date(value).getTime() <= Date.now()) return 'That time has already passed. Choose a later one.';
+  return '';
+}
+
 export function CandidateCard({
   c,
   minutes,
@@ -627,6 +638,10 @@ export function CandidateCard({
   const [cancelNote, setCancelNote] = useState('');
   const [message, setMessage] = useState('');
   const [moveTo, setMoveTo] = useState('');
+  const [moveProblem, setMoveProblem] = useState('');
+  const moveBox = useRef<HTMLInputElement>(null);
+  const [customProblem, setCustomProblem] = useState('');
+  const customBox = useRef<HTMLInputElement>(null);
   const [releaseNote, setReleaseNote] = useState('');
   const [awardReason, setAwardReason] = useState('');
   const [interview, setInterview] = useState(false);
@@ -918,9 +933,13 @@ export function CandidateCard({
                 <CalendarClock className="w-3.5 h-3.5" /> Confirm a time ({minutes} min)
               </div>
               <input
+                ref={customBox}
                 type="datetime-local"
                 value={custom}
-                onChange={(e) => setCustom(e.target.value)}
+                onChange={(e) => {
+                  setCustom(e.target.value);
+                  setCustomProblem('');
+                }}
                 className="w-full rounded-lg bg-slate-950/70 border border-slate-700 px-2 py-1.5 text-white text-xs"
                 title="Or pick a different time (your local clock)"
               />
@@ -933,10 +952,21 @@ export function CandidateCard({
               />
               <button
                 type="button"
-                disabled={busy === key || (!pick && !custom)}
+                disabled={busy === key}
                 className="btn-primary text-xs py-1.5 px-3"
-                onClick={() =>
-                  run(
+                onClick={() => {
+                  // A half-filled box must never book the window picked above
+                  // it: that is not the time on the screen.
+                  const problem =
+                    custom || customBox.current?.validity.badInput || !pick
+                      ? timeProblem(customBox.current, custom)
+                      : '';
+                  setCustomProblem(problem);
+                  if (problem) {
+                    customBox.current?.focus();
+                    return;
+                  }
+                  void run(
                     key,
                     () =>
                       api(`/api/admin/academy/certification/advanced/${c.id}/schedule`, {
@@ -947,11 +977,14 @@ export function CandidateCard({
                         }),
                       }),
                     'Interview booked. The candidate has been emailed the details.'
-                  )
-                }
+                  );
+                }}
               >
-                Confirm {custom ? 'custom time' : 'selected window'} &amp; email candidate
+                Confirm {custom ? 'custom time' : pick ? 'selected window' : 'this time'} &amp; email candidate
               </button>
+              {customProblem && (
+                <div className="text-xs text-amber-300" role="alert">{customProblem}</div>
+              )}
             </div>
           )}
 
@@ -976,18 +1009,30 @@ export function CandidateCard({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
+                  ref={moveBox}
                   type="datetime-local"
                   value={moveTo}
-                  onChange={(e) => setMoveTo(e.target.value)}
+                  onChange={(e) => {
+                    setMoveTo(e.target.value);
+                    setMoveProblem('');
+                  }}
                   className="rounded-lg bg-slate-950/70 border border-slate-700 px-2 py-1.5 text-white text-xs"
                   title="New time on your local clock"
+                  aria-label="New interview time, on your local clock"
+                  aria-invalid={!!moveProblem}
                 />
                 <button
                   type="button"
-                  disabled={busy === key || !moveTo}
+                  disabled={busy === key}
                   className="btn-secondary text-xs py-1.5 px-3"
-                  onClick={() =>
-                    run(
+                  onClick={() => {
+                    const problem = timeProblem(moveBox.current, moveTo);
+                    setMoveProblem(problem);
+                    if (problem) {
+                      moveBox.current?.focus();
+                      return;
+                    }
+                    void run(
                       key,
                       () =>
                         api(`/api/admin/academy/certification/advanced/${c.id}/schedule`, {
@@ -995,12 +1040,21 @@ export function CandidateCard({
                           body: JSON.stringify({ at: new Date(moveTo).toISOString(), meeting_url: c.meeting_url }),
                         }),
                       'Moved. The candidate has been emailed the new time.'
-                    ).then(() => setMoveTo(''))
-                  }
+                    ).then(() => setMoveTo(''));
+                  }}
                 >
                   Move to this time
                 </button>
               </div>
+              {moveProblem ? (
+                <div className="text-xs text-amber-300" role="alert">{moveProblem}</div>
+              ) : (
+                moveTo && (
+                  <div className="text-xs text-cyan-300">
+                    New time: {fmt(new Date(moveTo).toISOString())}, your clock.
+                  </div>
+                )
+              )}
               <div className="text-xs text-slate-400">
                 Agreed a new time with them? Move it here and they are emailed the new time. Otherwise
                 release it and they are emailed to choose a new one{c.calendar_event_id ? ' (the calendar event is removed and Google tells them)' : ''}.

@@ -57,6 +57,26 @@ export const isStaleBuildError = (error: unknown): boolean =>
     String((error as Error | undefined)?.message ?? error ?? ''),
   );
 
+/** Fetch the page's code files again past the browser's cache.
+ *
+ * During a release a missing file is answered with a web page and a note to
+ * keep it for a year (see index.html). A plain reload would read that wrong
+ * answer straight back from the browser's own store, so ask the server first.
+ * Chrome and Firefox name the file in the error; Safari does not, so there the
+ * files this page asked for most recently are refreshed instead. */
+async function refreshCodeFiles(error: Error): Promise<void> {
+  const mine = `${window.location.origin}/assets/`;
+  const named = String(error?.message ?? '').match(/https?:\/\/[^\s"')]+/g) ?? [];
+  const asked = [...document.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"], link[rel="stylesheet"]')]
+    .map((l) => l.href)
+    .slice(-12);
+  const urls = (named.some((u) => u.startsWith(mine)) ? named : asked).filter((u) => u.startsWith(mine));
+  await Promise.race([
+    Promise.allSettled([...new Set(urls)].map((u) => fetch(u, { cache: 'reload' }))),
+    new Promise((resolve) => window.setTimeout(resolve, 5000)),
+  ]);
+}
+
 const reloadedRecently = (): boolean => {
   try {
     const at = Number(sessionStorage.getItem(RELOAD_MARK) ?? 0);
@@ -80,7 +100,7 @@ export default class PageErrorBoundary extends React.Component<Props, State> {
       } catch {
         return; // cannot record the reload, so do not attempt it
       }
-      window.location.reload();
+      void refreshCodeFiles(error).finally(() => window.location.reload());
       return;
     }
     console.error('Page failed to render:', error, info.componentStack);
@@ -112,7 +132,14 @@ export default class PageErrorBoundary extends React.Component<Props, State> {
                 : 'Something went wrong while loading this page. Reloading usually fixes it.'}
             </p>
             <div className="flex flex-col sm:flex-row justify-center gap-3">
-              <button type="button" onClick={() => window.location.reload()} className="btn-primary">
+              <button
+                type="button"
+                onClick={() => {
+                  if (stale) void refreshCodeFiles(error).finally(() => window.location.reload());
+                  else window.location.reload();
+                }}
+                className="btn-primary"
+              >
                 <RefreshCw className="w-4 h-4" aria-hidden="true" /> Reload the page
               </button>
               <a href="/" className="btn-secondary">Back to home</a>

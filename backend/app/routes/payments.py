@@ -43,6 +43,7 @@ from ..db import get_db
 from ..emailer import live_bank_failed_html, payment_receipt_html, send_email
 from ..emailer import settlement_failed_admin_html
 from ..models import Course, Order, Product, Registration
+from ..payment_alerts import payment_needs_owner
 from ..settlement import SETTLEMENT_MARGIN_BUSINESS_DAYS, add_business_days
 from .admin import mark_registration_paid
 from .checkout import _stripe, grant_and_welcome
@@ -145,6 +146,76 @@ def _capture_details(capture: dict) -> tuple[str, int | None, str, str, str]:
     capture_id = str(cap.get("id") or "")
     capture_status = str(cap.get("status") or "").upper()
     return custom_id, cents, currency, capture_id, capture_status
+
+
+def _capture(order_id: str) -> dict:
+    """Capture an approved PayPal order, or recover one already captured.
+
+    PayPal can take the money and still leave us without the answer (a dropped
+    connection, a second click). Asking it to capture again is refused, so on
+    any failure look the order up: if PayPal says it is complete, the buyer has
+    paid and the order carries the same details a capture would have."""
+    try:
+        return paypal.capture_order(order_id)
+    except paypal.PayPalError:
+        try:
+            order = paypal.get_order(order_id)
+        except (paypal.PayPalError, ValueError):
+            order = {}
+        if str(order.get("status") or "").upper() == "COMPLETED" and _capture_details(order)[3]:
+            log.info("PayPal order %s was already captured; recovered it", order_id)
+            return order
+        raise
+
+
+def _paid_but_stuck(
+    db: Session,
+    *,
+    order_id: str,
+    buyer: str,
+    item: str,
+    cents: int | None,
+    currency: str,
+    capture_status: str,
+    problem: str,
+    what_to_do: str,
+) -> HTTPException:
+    """PayPal has the buyer's money (or is clearing it) and we cannot deliver.
+
+    Tells the owner, and returns the error for the buyer: it must say the
+    payment is known about, so nobody pays a second time."""
+    pending = capture_status == "PENDING"
+    payment_needs_owner(
+        db,
+        provider="PayPal",
+        reference=order_id,
+        buyer=buyer,
+        item=item,
+        amount_cents=cents,
+        currency=currency,
+        problem=(
+            "PayPal is still clearing this payment (an e-check or a review), so "
+            "access was not opened."
+            if pending
+            else problem
+        ),
+        what_to_do=(
+            "Watch the payment in PayPal. When it completes, " + what_to_do
+            if pending
+            else "Check the payment in PayPal, then " + what_to_do
+        ),
+    )
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=(
+            "PayPal is still clearing your payment. Please do not pay again: we have "
+            "been notified and will email you as soon as it completes."
+            if pending
+            else "PayPal took your payment, but we could not match it automatically. "
+            "Please do not pay again: we have been notified and will email you shortly. "
+            f"Your PayPal reference is {order_id}."
+        ),
+    )
 
 
 def _amount_display(amount_cents: int | None, currency: str) -> str:
@@ -261,7 +332,7 @@ def live_paypal_capture(body: LiveCaptureIn, db: Session = Depends(get_db)) -> d
         )
 
     try:
-        capture = paypal.capture_order(body.order_id)
+        capture = _capture(body.order_id)
     except paypal.PayPalError as exc:
         log.error("PayPal capture failed for registration %s: %s", reg.id, exc)
         raise HTTPException(
@@ -275,9 +346,11 @@ def live_paypal_capture(body: LiveCaptureIn, db: Session = Depends(get_db)) -> d
             "PayPal order %s custom_id %r does not match registration %s",
             body.order_id, custom_id, reg.id,
         )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Payment does not match this registration.",
+        raise _paid_but_stuck(
+            db, order_id=body.order_id, buyer=reg.email, item=course.title,
+            cents=cents, currency=currency, capture_status=capture_status,
+            problem=f"The PayPal order belongs to a different purchase ({custom_id or 'no label'}).",
+            what_to_do="mark the registration paid in the course's Registrations tab, or refund it.",
         )
     if (
         capture_status != "COMPLETED"
@@ -290,17 +363,32 @@ def live_paypal_capture(body: LiveCaptureIn, db: Session = Depends(get_db)) -> d
             "PayPal order %s capture mismatch for registration %s: status=%r cents=%r currency=%r (expected >=%s %s)",
             body.order_id, reg.id, capture_status, cents, currency, course.price_cents, course.currency,
         )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Payment amount, currency, or status does not match this registration.",
+        raise _paid_but_stuck(
+            db, order_id=body.order_id, buyer=reg.email, item=course.title,
+            cents=cents, currency=currency, capture_status=capture_status,
+            problem=(
+                f"The amount, currency or status is not what the seat costs now "
+                f"(status {capture_status or 'none'}, seat price "
+                f"{_amount_display(course.price_cents, course.currency)})."
+            ),
+            what_to_do="mark the registration paid in the course's Registrations tab, or refund it.",
         )
 
-    _settle_live(
-        db, reg, course,
-        provider="paypal",
-        ref=body.order_id,
-        amount_cents=cents,
-    )
+    try:
+        _settle_live(
+            db, reg, course,
+            provider="paypal",
+            ref=body.order_id,
+            amount_cents=cents,
+        )
+    except HTTPException as exc:
+        # Paid, but every paid seat is taken (the cohort was made smaller).
+        raise _paid_but_stuck(
+            db, order_id=body.order_id, buyer=reg.email, item=course.title,
+            cents=cents, currency=currency, capture_status=capture_status,
+            problem=str(exc.detail),
+            what_to_do="add a seat to the cohort and mark the registration paid, or refund it.",
+        ) from exc
     return {"ok": True, "status": "paid"}
 
 
@@ -409,12 +497,22 @@ def fulfil_live_session(db: Session, session_obj: dict) -> None:
     the seat is already held by the pending registration — notes the
     expected settlement date for the admin, and sends no receipt yet."""
     session_id = str(session_obj.get("id") or "")
+    paid = str(session_obj.get("payment_status") or "") == "paid"
     loaded = _live_session_registration(db, session_obj)
     if loaded is None:
+        if paid:
+            payment_needs_owner(
+                db, provider="Stripe", reference=session_id,
+                buyer=_session_buyer(session_obj), item="A live cohort seat",
+                amount_cents=session_obj.get("amount_total"),
+                currency=str(session_obj.get("currency") or "usd"),
+                problem="The registration this payment was for no longer exists.",
+                what_to_do="Register the buyer again and mark the seat paid, or refund it in Stripe.",
+            )
         return
     reg, course = loaded
 
-    if str(session_obj.get("payment_status") or "") != "paid":
+    if not paid:
         # ACH delayed notification: funds unconfirmed for 4-5 business days.
         if reg.status != "pending":
             log.info(
@@ -436,17 +534,41 @@ def fulfil_live_session(db: Session, session_obj: dict) -> None:
         return
 
     amount = int(session_obj.get("amount_total") or course.price_cents)
+    currency = str(session_obj.get("currency") or course.currency)
     try:
-        _settle_live(
+        settled = _settle_live(
             db, reg, course, provider="stripe", ref=session_id, amount_cents=amount
         )
     except HTTPException as exc:
         # Money arrived but the row can't flip (e.g. capacity was shrunk
-        # under a paid cohort). Log loudly for the admin; ack the webhook.
-        log.error(
-            "live_course session %s could not be marked paid: %s",
-            session_id, exc.detail,
+        # under a paid cohort). Tell the owner; ack the webhook.
+        payment_needs_owner(
+            db, provider="Stripe", reference=session_id, buyer=reg.email,
+            item=course.title, amount_cents=amount, currency=currency,
+            problem=str(exc.detail),
+            what_to_do=(
+                "Add a seat to the cohort and mark the registration paid in its "
+                "Registrations tab, or refund it in Stripe."
+            ),
         )
+        return
+    if not settled and reg.payment_ref != session_id:
+        # Two checkout pages open, both paid: the seat already belongs to the
+        # first payment, so this one bought nothing.
+        payment_needs_owner(
+            db, provider="Stripe", reference=session_id, buyer=reg.email,
+            item=course.title, amount_cents=amount, currency=currency,
+            problem="This seat was already paid for, so the buyer has paid twice.",
+            what_to_do="Refund this second payment in Stripe.",
+        )
+
+
+def _session_buyer(session_obj: dict) -> str:
+    return str(
+        (session_obj.get("customer_details") or {}).get("email")
+        or session_obj.get("customer_email")
+        or ""
+    )
 
 
 def live_payment_failed(db: Session, session_obj: dict) -> None:
@@ -556,7 +678,7 @@ def recorded_paypal_capture(
     email = str(body.email).lower().strip()
 
     try:
-        capture = paypal.capture_order(body.order_id)
+        capture = _capture(body.order_id)
     except paypal.PayPalError as exc:
         log.error("PayPal capture failed for product %s: %s", product.code, exc)
         raise HTTPException(
@@ -570,9 +692,11 @@ def recorded_paypal_capture(
             "PayPal order %s custom_id %r does not match product %s / %s",
             body.order_id, custom_id, product.code, email,
         )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Payment does not match this purchase.",
+        raise _paid_but_stuck(
+            db, order_id=body.order_id, buyer=email, item=product.title,
+            cents=cents, currency=currency, capture_status=capture_status,
+            problem=f"The PayPal order belongs to a different purchase ({custom_id or 'no label'}).",
+            what_to_do="give the buyer access in Academy, or refund it.",
         )
     if (
         capture_status != "COMPLETED"
@@ -585,9 +709,15 @@ def recorded_paypal_capture(
             "PayPal order %s capture mismatch for product %s / %s: status=%r cents=%r currency=%r (expected >=%s %s)",
             body.order_id, product.code, email, capture_status, cents, currency, product.price_cents, product.currency,
         )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Payment amount, currency, or status does not match this purchase.",
+        raise _paid_but_stuck(
+            db, order_id=body.order_id, buyer=email, item=product.title,
+            cents=cents, currency=currency, capture_status=capture_status,
+            problem=(
+                f"The amount, currency or status is not what the course costs now "
+                f"(status {capture_status or 'none'}, price "
+                f"{_amount_display(product.price_cents, product.currency)})."
+            ),
+            what_to_do="give the buyer access in Academy, or refund it.",
         )
 
     # Same fulfilment sequence as checkout._fulfil, with PayPal identifiers:

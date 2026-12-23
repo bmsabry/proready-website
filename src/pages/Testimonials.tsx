@@ -330,7 +330,7 @@ const Testimonials = () => {
                       <div className="absolute -top-10 -right-6 w-40 h-40 bg-cyan-500/10 blur-[60px] rounded-full pointer-events-none" />
                       <Quote className="w-8 h-8 text-cyan-500/40 mb-5" aria-hidden="true" />
 
-                      <div className="flex gap-1 mb-4" aria-label="5 out of 5 stars">
+                      <div className="flex gap-1 mb-4" role="img" aria-label="5 out of 5 stars">
                         {[...Array(5)].map((_, i) => (
                           <Star key={i} className="w-4 h-4 fill-amber-400 text-amber-400" aria-hidden="true" />
                         ))}
@@ -359,19 +359,24 @@ const Testimonials = () => {
                 >
                   <ChevronLeft aria-hidden="true" className="w-4 h-4 text-slate-300 group-hover:text-cyan-400" />
                 </button>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center">
                   {featuredTestimonials.map((_, i) => (
                     <button
                       key={i}
                       onClick={() => setActiveFeatured(i)}
                       aria-label={`Show testimonial ${i + 1}`}
                       aria-current={i === activeFeatured}
-                      className={`h-2 rounded-full transition-all ${
-                        i === activeFeatured
-                          ? 'w-6 bg-cyan-400'
-                          : 'w-2 bg-slate-600 hover:bg-slate-500'
-                      }`}
-                    />
+                      // The dot stays small; the area that answers a tap is 24 px.
+                      className="group/dot h-6 min-w-6 px-1 grid place-items-center"
+                    >
+                      <span
+                        className={`h-2 rounded-full transition-all ${
+                          i === activeFeatured
+                            ? 'w-6 bg-cyan-400'
+                            : 'w-2 bg-slate-600 group-hover/dot:bg-slate-500'
+                        }`}
+                      />
+                    </button>
                   ))}
                 </div>
                 <button
@@ -387,7 +392,7 @@ const Testimonials = () => {
             {/* Sentiment chart */}
             <Reveal delay={0.1}>
               <div className="card h-full p-6">
-                <h3 className="text-lg font-semibold text-white mb-1 text-center">Sentiment Analysis</h3>
+                <h2 className="text-lg font-semibold text-white mb-1 text-center">Sentiment Analysis</h2>
                 <p className="text-sm text-slate-300 text-center mb-4 font-mono">
                   Themes from {allTestimonials.length} testimonials
                 </p>

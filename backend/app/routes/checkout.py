@@ -46,6 +46,7 @@ from ..db import SessionLocal, get_db
 from ..emailer import purchase_welcome_html, send_email
 from ..learner_auth import issue_login_token
 from ..models import Learner, Order, Product
+from ..payment_alerts import payment_needs_owner
 from ..settlement import SETTLEMENT_MARGIN_BUSINESS_DAYS, add_business_days
 
 log = logging.getLogger(__name__)
@@ -264,6 +265,41 @@ def _session_identity(session_obj: dict) -> tuple[str, str, str]:
     return session_id, email, str(product_code or "")
 
 
+def _nothing_owed(session_obj: dict) -> bool:
+    """True when the checkout is settled: paid, or free after a promotion code.
+
+    A code worth 100% leaves payment_status at 'no_payment_required'. That is
+    a finished sale, not a bank transfer on its way: read as unpaid, it opened
+    access on a seven-day hold that no payment would ever lift."""
+    return str(session_obj.get("payment_status") or "") in ("paid", "no_payment_required")
+
+
+def _amount_paid(session_obj: dict, list_price_cents: int) -> int:
+    """What the buyer was charged. 0 is an answer (a free checkout)."""
+    total = session_obj.get("amount_total")
+    return int(list_price_cents if total is None else total)
+
+
+def _undelivered(
+    db: Session, session_obj: dict, email: str, product_code: str, problem: str
+) -> None:
+    """A paid course checkout that cannot be turned into access."""
+    payment_needs_owner(
+        db,
+        provider="Stripe",
+        reference=str(session_obj.get("id") or ""),
+        buyer=email,
+        item=product_code or "A course",
+        amount_cents=session_obj.get("amount_total"),
+        currency=str(session_obj.get("currency") or "usd"),
+        problem=problem,
+        what_to_do=(
+            "Open the payment in Stripe, then give the buyer access in Academy or refund it. "
+            "If you took this payment for something outside the website, there is nothing to do."
+        ),
+    )
+
+
 def _fulfil(db: Session, session_obj: dict, *, provisional: bool = False) -> None:
     """Turn a completed Checkout Session into access. Idempotent.
 
@@ -281,6 +317,11 @@ def _fulfil(db: Session, session_obj: dict, *, provisional: bool = False) -> Non
 
     if not email or not product_code:
         log.error("Webhook missing email or product_code for session %s", session_id)
+        if session_id:
+            _undelivered(
+                db, session_obj, email, product_code,
+                "Stripe did not say who paid or which course it was for.",
+            )
         return
 
     order = db.execute(
@@ -299,6 +340,10 @@ def _fulfil(db: Session, session_obj: dict, *, provisional: bool = False) -> Non
     product = db.get(Product, product_code)
     if product is None:
         log.error("Webhook references unknown product %r", product_code)
+        _undelivered(
+            db, session_obj, email, product_code,
+            f"There is no course called {product_code} on the site.",
+        )
         return
 
     learner = svc.upsert_learner(
@@ -317,7 +362,7 @@ def _fulfil(db: Session, session_obj: dict, *, provisional: bool = False) -> Non
 
     order.learner_id = learner.id
     order.email = email
-    order.amount_cents = int(session_obj.get("amount_total") or product.price_cents)
+    order.amount_cents = _amount_paid(session_obj, product.price_cents)
     order.currency = (session_obj.get("currency") or product.currency).lower()
     order.payment_ref = str(session_obj.get("payment_intent") or "")
     from datetime import datetime, timezone as _tz
@@ -538,7 +583,7 @@ def fulfil_advanced_cert(db: Session, session_obj: dict) -> None:
 
     order.kind = "advanced_cert"
     order.learner_id = learner.id
-    order.amount_cents = int(session_obj.get("amount_total") or product.advanced_cert_price_cents)
+    order.amount_cents = _amount_paid(session_obj, product.advanced_cert_price_cents)
     order.currency = (session_obj.get("currency") or product.currency).lower()
     order.payment_ref = str(session_obj.get("payment_intent") or "")
     order.status = "paid"
@@ -659,7 +704,7 @@ def _process_stripe_webhook_event(
                 return 0
 
         if kind == "checkout.session.completed" and _is_advanced_cert(obj):
-            if obj.get("payment_status") == "paid":
+            if _nothing_owed(obj):
                 fulfil_advanced_cert(db, dict(obj))
             else:
                 log.info("Advanced-cert checkout %s completed unpaid — waiting", obj.get("id"))
@@ -677,7 +722,7 @@ def _process_stripe_webhook_event(
                 from .payments import fulfil_live_session  # noqa: PLC0415
 
                 fulfil_live_session(db, dict(obj))
-            elif obj.get("payment_status") == "paid":
+            elif _nothing_owed(obj):
                 _fulfil(db, dict(obj))
             else:
                 log.info(

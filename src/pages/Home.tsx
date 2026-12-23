@@ -285,7 +285,9 @@ const Home = () => {
                   <h3 className="text-xl font-bold mb-4">{pillar.title}</h3>
                   <p className="text-slate-300 text-sm leading-relaxed mb-6 flex-1">{pillar.desc}</p>
                   <Link to={pillar.link} className="btn-ghost hover:gap-3">
-                    Learn more <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    Learn more
+                    <span className="sr-only"> about {pillar.title}</span>{' '}
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
                   </Link>
                 </div>
               </Reveal>

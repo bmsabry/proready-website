@@ -172,7 +172,7 @@ const Contact = () => {
                         {React.cloneElement(item.icon, { className: 'w-5 h-5' })}
                       </div>
                       <div>
-                        <h3 className="text-xs font-mono uppercase tracking-widest text-slate-400">{item.title}</h3>
+                        <h2 className="text-xs font-mono uppercase tracking-widest text-slate-400">{item.title}</h2>
                         {item.href ? (
                           <a
                             href={item.href}
@@ -192,10 +192,10 @@ const Contact = () => {
 
                 {/* Federal contracting credentials */}
                 <div className="rounded-xl bg-slate-950/60 border border-slate-700/50 p-5">
-                  <h3 className="text-xs font-mono uppercase tracking-widest text-cyan-400 mb-3 flex items-center gap-2">
+                  <h2 className="text-xs font-mono uppercase tracking-widest text-cyan-400 mb-3 flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4" aria-hidden="true" />
                     Federal Contracting
-                  </h3>
+                  </h2>
                   <dl className="font-mono text-xs text-slate-300 space-y-1.5">
                     <div className="flex justify-between gap-4">
                       <dt className="text-slate-400">SAM.gov</dt>
@@ -218,7 +218,7 @@ const Contact = () => {
 
                 {/* What to expect */}
                 <div>
-                  <h3 className="text-xs font-mono uppercase tracking-widest text-slate-400 mb-4">What to Expect</h3>
+                  <h2 className="text-xs font-mono uppercase tracking-widest text-slate-400 mb-4">What to Expect</h2>
                   <ul className="space-y-3">
                     {[
                       { icon: <Clock aria-hidden="true" />, text: 'Response within 1 business day' },

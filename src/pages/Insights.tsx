@@ -128,11 +128,11 @@ const Insights = () => {
                       </span>
                     </div>
 
-                    <h3 className="text-lg font-bold leading-snug mb-3">
+                    <h2 className="text-lg font-bold leading-snug mb-3">
                       <Link to={post.link} className="group-hover:text-cyan-400 transition-colors">
                         {post.title}
                       </Link>
-                    </h3>
+                    </h2>
                     <p className="text-slate-300 text-sm leading-relaxed mb-6 flex-grow">
                       {post.excerpt}
                     </p>

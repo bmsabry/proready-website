@@ -1,11 +1,12 @@
 import React, { Suspense, lazy } from 'react';
-import { Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Routes, Route, Navigate, Outlet, useLocation, useParams } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import ScrollToTop from './components/ScrollToTop';
 import PageErrorBoundary from './components/PageErrorBoundary';
 import ChatMount from './components/chat/ChatMount';
 import { CTABand } from './components/ui';
+import { cohortPage } from './lib/cohortPage';
 import Home from './pages/Home';
 
 const Services = lazy(() => import('./pages/Services'));
@@ -65,35 +66,41 @@ const AutomatedCombustorDesign = lazy(() => import('./pages/insights/AutomatedCo
 const SACDynamics = lazy(() => import('./pages/insights/SACDynamics'));
 const SACAerodynamics = lazy(() => import('./pages/insights/SACAerodynamics'));
 
+// A full screen tall, so the footer does not jump when the page arrives.
 const PageLoader = () => (
-  <div className="min-h-[50vh] flex items-center justify-center" role="status" aria-label="Loading page">
+  <div className="min-h-screen flex items-center justify-center" role="status" aria-label="Loading page">
     <div className="w-8 h-8 border-2 border-slate-700 border-t-cyan-400 rounded-full animate-spin" />
   </div>
 );
 
 /** Stripe Checkout returns buyers to /training/{course.code}?paid=1, and the
-    course code carries the cohort suffix (e.g. -2026-05) while the page lives
-    at the plain slug. Forward the visit, query string intact, so the payment
-    banner lands on the course page instead of a 404. */
-const EmissionsCohortRedirect = () => {
+    course code carries the cohort suffix (-YYYY-MM) while the page lives at a
+    plain slug. Forward the visit, query string intact, so the payment banner
+    lands on the course page instead of a 404. The suffix is matched by shape,
+    so a cohort opened in the admin works from its first sale without a line
+    being added here. Anything else under /training is not a page. */
+const CohortRedirect = () => {
+  const { cohortCode = '' } = useParams();
   const { search } = useLocation();
-  return <Navigate to={`/training/gas-turbine-emissions-mapping${search}`} replace />;
-};
-
-/** Same forwarding for the Micro Gas Turbine Design live cohort: Stripe
-    returns buyers to /training/micro-gas-turbine-design-2026-10, while the
-    live cohort page lives at the -live slug. */
-const MgtCohortRedirect = () => {
-  const { search } = useLocation();
-  return <Navigate to={`/training/micro-gas-turbine-design-live${search}`} replace />;
+  const page = cohortPage(cohortCode);
+  return page ? <Navigate to={`${page}${search}`} replace /> : <NotFound />;
 };
 
 /** Every case study and research insight ends with a next step. The article
     pages themselves stop at their last paragraph; without this a reader who
-    has just finished one reaches the footer with nowhere to go. */
+    has just finished one reaches the footer with nowhere to go.
+
+    The article gets its own loading boundary. Its code arrives as a separate
+    file, and if React is still waiting for that file when it wakes up the
+    prerendered page, it carries on with the sibling below (the call to
+    action), finds the article's HTML there instead, and throws the whole
+    prerendered page away to draw it again: a visible flash on about one load
+    in three. With a boundary of its own the article simply wakes up later. */
 const ArticleLayout = ({ kind }: { kind: 'case-study' | 'insight' }) => (
   <>
-    <Outlet />
+    <Suspense fallback={<PageLoader />}>
+      <Outlet />
+    </Suspense>
     {kind === 'case-study' ? (
       <CTABand
         title="Have a complex engineering challenge?"
@@ -136,12 +143,9 @@ function App() {
               <Route path="/services/test-cell-design" element={<TestCellDesign />} />
               <Route path="/training" element={<Training />} />
               <Route path="/training/gas-turbine-emissions-mapping" element={<GasTurbineEmissionsMapping />} />
-              <Route path="/training/gas-turbine-emissions-mapping-2026-05" element={<EmissionsCohortRedirect />} />
-              <Route path="/training/gas-turbine-emissions-mapping-2027-04" element={<EmissionsCohortRedirect />} />
               <Route path="/training/micro-gas-turbine-design" element={<MicroGasTurbineDesign />} />
               <Route path="/training/micro-gas-turbine-design-live" element={<MicroGasTurbineDesignLive />} />
-              <Route path="/training/micro-gas-turbine-design-2026-10" element={<MgtCohortRedirect />} />
-              <Route path="/training/micro-gas-turbine-design-2027-05" element={<MgtCohortRedirect />} />
+              <Route path="/training/:cohortCode" element={<CohortRedirect />} />
               <Route path="/learn" element={<LearnDashboard />} />
               <Route path="/learn/signin" element={<LearnSignIn />} />
               <Route path="/learn/welcome" element={<LearnWelcome />} />

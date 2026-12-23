@@ -265,15 +265,15 @@ const Consult = () => {
           <SectionHeading eyebrow="How It Works" title="Three steps to a call" />
           <ol className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {steps.map((s, i) => (
-              <Reveal key={s.title} delay={i * 0.08} className="h-full">
-                <li className="card h-full p-7">
+              <Reveal key={s.title} as="li" delay={i * 0.08} className="h-full">
+                <div className="card h-full p-7">
                   <div className="flex items-center gap-3 mb-4">
                     <span className="p-2.5 bg-slate-950 rounded-xl">{s.icon}</span>
                     <span className="font-mono text-xs uppercase tracking-widest text-cyan-400">Step {i + 1}</span>
                   </div>
                   <h3 className="text-lg font-bold mb-2">{s.title}</h3>
                   <p className="text-slate-300 text-sm leading-relaxed">{s.desc}</p>
-                </li>
+                </div>
               </Reveal>
             ))}
           </ol>
