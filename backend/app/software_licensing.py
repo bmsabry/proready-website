@@ -43,6 +43,7 @@ from .emailer import (
     software_trial_welcome_html,
 )
 from .models import (
+    EmailLog,
     SoftwareActivation,
     SoftwareLicense,
     SoftwarePayment,
@@ -868,9 +869,80 @@ def _extract_sub_period_end(sub_obj: Optional[dict[str, Any]]) -> Optional[datet
     return None
 
 
+# A replayed event may re-send the key only once the first delivery has had
+# time to finish: Stripe can hand over the same event twice within a second.
+_KEY_EMAIL_GRACE = timedelta(minutes=5)
+
+
+def _key_email_missing(db: Session, lic: SoftwareLicense) -> bool:
+    """True when a sold license was saved but no key email was ever attempted."""
+    created = lic.created_at
+    if lic.status == "revoked" or created is None:
+        return False
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - created < _KEY_EMAIL_GRACE:
+        return False
+    return (
+        db.execute(
+            select(EmailLog.id)
+            .where(
+                EmailLog.template == "software_license_delivered",
+                EmailLog.recipient == lic.email,
+                EmailLog.ts >= created - timedelta(minutes=1),
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        is None
+    )
+
+
+def _email_license_key(db: Session, lic: SoftwareLicense) -> None:
+    """Send the buyer their key, and tell the owner about the sale."""
+    settings = get_settings()
+    plan_info = PLAN_CATALOG[lic.plan]
+    send_email(
+        to=lic.email,
+        subject=f"Your Pro3DWorks license key ({plan_info['short_label']})",
+        html=software_license_delivered_html(
+            full_name=lic.full_name,
+            product_name="Pro3DWorks",
+            plan_label=plan_info["label"],
+            license_key=lic.license_key,
+            max_seats=lic.max_seats,
+            download_url=f"{settings.SITE_URL}/download/pro3dworks-installer",
+            portal_url=f"{settings.SITE_URL}/products/pro3dworks#manage-license",
+            current_period_end=lic.current_period_end,
+            updates_until=lic.updates_until,
+        ),
+        db=db,
+        scope_kind="software",
+        scope_code=lic.product,
+        audience="buyer",
+        template="software_license_delivered",
+    )
+    if settings.ADMIN_NOTIFY_EMAIL:
+        amount_str = f"${lic.amount_cents / 100:,.2f} {lic.currency.upper()}"
+        send_email(
+            to=settings.ADMIN_NOTIFY_EMAIL,
+            subject=f"New Pro3DWorks sale: {plan_info['short_label']} ({amount_str})",
+            html=software_admin_sale_html(
+                product_name="Pro3DWorks",
+                plan_label=plan_info["label"],
+                license_key=lic.license_key,
+                buyer_email=lic.email,
+                amount_display=amount_str,
+            ),
+            db=db,
+            scope_kind="software",
+            scope_code=lic.product,
+            audience="admin",
+            template="software_admin_sale",
+        )
+
+
 def fulfill_software_checkout(db: Session, session_obj: dict[str, Any]) -> Optional[SoftwareLicense]:
     """Turn a paid software Checkout Session into a SoftwareLicense + email. Idempotent."""
-    settings = get_settings()
     session_id = str(session_obj.get("id") or "").strip()
     meta = session_obj.get("metadata") or {}
     product = str(meta.get("product") or "pro3dworks").strip().lower()
@@ -885,7 +957,16 @@ def fulfill_software_checkout(db: Session, session_obj: dict[str, Any]) -> Optio
         )
     ).scalar_one_or_none()
     if existing is not None:
-        log.info("Replay of fulfilled software checkout %s — ignoring", session_id)
+        if _key_email_missing(db, existing):
+            # The server stopped between saving the license and sending it.
+            # Stripe tries the event again, and this is the buyer's key.
+            log.warning(
+                "Software checkout %s was saved but its key was never emailed; sending it now",
+                session_id,
+            )
+            _email_license_key(db, existing)
+        else:
+            log.info("Replay of fulfilled software checkout %s — ignoring", session_id)
         return existing
 
     email = (
@@ -946,7 +1027,12 @@ def fulfill_software_checkout(db: Session, session_obj: dict[str, Any]) -> Optio
         stripe_subscription_id=sub_id,
         stripe_checkout_session_id=session_id,
         stripe_payment_intent_id=payment_intent_id,
-        amount_cents=int(session_obj.get("amount_total") or plan_info["amount_cents"]),
+        # 0 is an answer: a checkout made free by a promotion code.
+        amount_cents=int(
+            plan_info["amount_cents"]
+            if session_obj.get("amount_total") is None
+            else session_obj["amount_total"]
+        ),
         currency=str(session_obj.get("currency") or plan_info["currency"]).lower(),
         current_period_end=period_end,
         updates_until=updates_until,
@@ -998,47 +1084,7 @@ def fulfill_software_checkout(db: Session, session_obj: dict[str, Any]) -> Optio
             machine_name=str(meta.get("machine_name") or ""),
         )
 
-    download_url = f"{settings.SITE_URL}/download/pro3dworks-installer"
-    portal_url = f"{settings.SITE_URL}/products/pro3dworks#manage-license"
-    send_email(
-        to=email,
-        subject=f"Your Pro3DWorks license key ({plan_info['short_label']})",
-        html=software_license_delivered_html(
-            full_name=full_name,
-            product_name="Pro3DWorks",
-            plan_label=plan_info["label"],
-            license_key=lic.license_key,
-            max_seats=lic.max_seats,
-            download_url=download_url,
-            portal_url=portal_url,
-            current_period_end=lic.current_period_end,
-            updates_until=lic.updates_until,
-        ),
-        db=db,
-        scope_kind="software",
-        scope_code=product,
-        audience="buyer",
-        template="software_license_delivered",
-    )
-
-    if settings.ADMIN_NOTIFY_EMAIL:
-        amount_str = f"${lic.amount_cents / 100:,.2f} {lic.currency.upper()}"
-        send_email(
-            to=settings.ADMIN_NOTIFY_EMAIL,
-            subject=f"New Pro3DWorks sale: {plan_info['short_label']} ({amount_str})",
-            html=software_admin_sale_html(
-                product_name="Pro3DWorks",
-                plan_label=plan_info["label"],
-                license_key=lic.license_key,
-                buyer_email=email,
-                amount_display=amount_str,
-            ),
-            db=db,
-            scope_kind="software",
-            scope_code=product,
-            audience="admin",
-            template="software_admin_sale",
-        )
+    _email_license_key(db, lic)
 
     log.info(
         "Fulfilled software license %s (%s) for %s",

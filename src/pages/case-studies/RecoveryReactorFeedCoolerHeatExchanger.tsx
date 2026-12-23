@@ -35,7 +35,7 @@ const RecoveryReactorFeedCoolerHeatExchanger = () => {
           <div className="prose prose-lg prose-invert max-w-none text-slate-300 leading-relaxed">
             <p className="text-xl font-bold text-white mb-6">Precision Thermal Design for a Critical Process Stream in a Chemically Aggressive Environment</p>
 
-            <h3 className="text-xl font-bold mb-4 text-white">Project Snapshot</h3>
+            <h2 className="text-xl font-bold mb-4 text-white">Project Snapshot</h2>
             <ul className="mt-4 space-y-2">
               <li><strong>Industry:</strong> Petrochemical / Process Equipment</li>
               <li><strong>Equipment Type:</strong> Shell and Tube Heat Exchanger</li>

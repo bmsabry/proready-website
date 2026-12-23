@@ -65,12 +65,20 @@ function seoBlock(seo) {
 let failures = 0;
 for (const route of PRERENDER_ROUTES) {
   try {
-    const { html: appHtml, seo } = await render(route.path);
+    const { html, seo } = await render(route.path);
+    // React's stream writer leaves a stray NUL where a multi-byte character
+    // (Arabic, an arrow, a dash) falls on the edge of its buffer. Browsers
+    // skip it; crawlers and tools may take the page for a binary file.
+    const appHtml = html.replaceAll('\u0000', '');
     if (!appHtml || appHtml.length < 500) throw new Error(`suspiciously small render (${appHtml.length} chars)`);
     if (!seo) throw new Error('page did not register SEO metadata (usePageMeta missing?)');
 
     let out = template.replace(/<!-- seo:start -->[\s\S]*?<!-- seo:end -->/, () => `<!-- seo:start -->\n    ${seoBlock(seo)}\n    <!-- seo:end -->`);
     out = out.replace('<div id="root"></div>', () => `<div id="root" data-ssr="${route.path}">${appHtml}</div>`);
+    // Tells the script in <head> which page this file is, so it can tell when
+    // Cloudflare has lent the file to an address that has none (see index.html).
+    if (!out.includes("'%SSR_PATH%'")) throw new Error('index.html lost its %SSR_PATH% marker');
+    out = out.replace("'%SSR_PATH%'", () => JSON.stringify(route.path));
 
     // foo.html (not foo/index.html): Pages serves it at the clean URL /foo
     // with no trailing-slash redirect, preserving already-indexed URLs.

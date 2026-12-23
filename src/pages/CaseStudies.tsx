@@ -204,11 +204,11 @@ const CaseStudies = () => {
                       </span>
                     </div>
 
-                    <h3 className="text-lg font-bold leading-snug mb-3">
+                    <h2 className="text-lg font-bold leading-snug mb-3">
                       <Link to={study.link} className="group-hover:text-cyan-400 transition-colors">
                         {study.title}
                       </Link>
-                    </h3>
+                    </h2>
                     <p className="text-slate-300 text-sm leading-relaxed mb-6 flex-grow">
                       {study.excerpt}
                     </p>

@@ -26,3 +26,5 @@ if (container.hasChildNodes() && ssrPath === here) {
   container.replaceChildren();
   createRoot(container).render(app);
 }
+// The borrowed page is gone: take away the loading mark index.html put up.
+document.documentElement.classList.remove('borrowed-page');

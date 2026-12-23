@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { apiErrorMessage } from '../../lib/apiError';
+import { usePageMeta } from '../../lib/meta';
 import { Lock, LogIn, AlertCircle } from 'lucide-react';
 
 // Same env var as the training page's form. Set in Cloudflare Pages env.
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.trim() ?? '';
 
 export default function AdminLogin() {
+  usePageMeta('Admin sign-in', 'ProReadyEngineer administration.', { noindex: true });
   const navigate = useNavigate();
   // The dashboard hands over the screen that was open (e.g. "#support/AB12")
   // so a link from an alert email still lands there after sign-in.

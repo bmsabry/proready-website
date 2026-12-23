@@ -15,6 +15,15 @@
     background-color: rgba(34, 211, 238, 0.3);
   }
 
+  /* The browser draws the calendar icon and its pop-up itself, in black unless
+     told the page is dark: on this background the icon could not be seen. */
+  input[type='date'],
+  input[type='datetime-local'],
+  input[type='time'],
+  input[type='month'] {
+    color-scheme: dark;
+  }
+
   /* Visible keyboard-focus indicator (WCAG 2.4.7). */
   :focus-visible {
     outline: 2px solid #22d3ee;

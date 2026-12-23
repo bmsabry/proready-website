@@ -11,13 +11,17 @@ export const Reveal = ({
   delay = 0,
   className,
   id,
+  as = 'div',
 }: {
   children: React.ReactNode;
   delay?: number;
   className?: string;
   id?: string;
+  /** 'li' inside a list: a list may only contain list items. */
+  as?: 'div' | 'li';
 }) => {
   const ref = useRef<HTMLDivElement>(null);
+  const Tag = as as 'div';
 
   useEffect(() => {
     const el = ref.current;
@@ -41,9 +45,9 @@ export const Reveal = ({
   }, [delay]);
 
   return (
-    <div ref={ref} id={id} className={className}>
+    <Tag ref={ref} id={id} className={className}>
       {children}
-    </div>
+    </Tag>
   );
 };
 

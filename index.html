@@ -55,6 +55,85 @@
       />
     </noscript>
 
+    <!-- Before anything is drawn. Two small jobs:
+
+         1. Cloudflare answers every address that has no page file of its own
+            (/learn, /admin, /verify/..., /consult/booking/...) with the home
+            page's HTML. Until the scripts arrived, a student opening a course
+            or an employer checking a certificate was looking at the home page:
+            about two seconds on a phone. On such an address the borrowed page
+            is hidden behind a quiet loading mark until the right one is drawn
+            (src/main.tsx takes the mark away). If the scripts never arrive,
+            the page shows after ten seconds, as it always did.
+
+         2. A missing file under /assets/ is answered the same way, with a
+            page instead of a script and a one-year "keep this" note. A browser
+            that asks at the wrong moment of a release would keep the wrong
+            answer and stay broken. When one of our own files fails to load,
+            fetch it again past the browser's cache and reload, once. -->
+    <style>
+      .borrowed-page #root { display: none; }
+      .borrowed-page body::before {
+        content: '';
+        position: fixed;
+        inset: 0;
+        margin: auto;
+        width: 32px;
+        height: 32px;
+        box-sizing: border-box;
+        border: 2px solid #334155;
+        border-top-color: #22d3ee;
+        border-radius: 50%;
+        animation: borrowed-spin 0.9s linear infinite;
+      }
+      @keyframes borrowed-spin { to { transform: rotate(360deg); } }
+    </style>
+    <script>
+      (function () {
+        var root = document.documentElement;
+        var own = '%SSR_PATH%';
+        var here = location.pathname.replace(/\/+$/, '') || '/';
+        if (own.charAt(0) === '/' && here !== own) {
+          root.classList.add('borrowed-page');
+          setTimeout(function () { root.classList.remove('borrowed-page'); }, 10000);
+        }
+        var ours = location.origin + '/assets/';
+        function fetchAgain(url) {
+          if (!url || url.indexOf(ours) !== 0) return;
+          try {
+            var at = Number(sessionStorage.getItem('pre:page-reloaded-at') || 0);
+            if (Date.now() - at < 30000) return;
+            sessionStorage.setItem('pre:page-reloaded-at', String(Date.now()));
+          } catch (_) { return; }
+          // Every file this page is made of, so one reload is enough. Reload
+          // only with the good file in hand: a visitor who is offline keeps
+          // the page they can read.
+          var all = [url];
+          document.querySelectorAll('script[src], link[href]').forEach(function (n) {
+            var u = n.src || n.href;
+            if (u.indexOf(ours) === 0 && all.indexOf(u) < 0) all.push(u);
+          });
+          Promise.all(all.map(function (u) {
+            return fetch(u, { cache: 'reload' }).then(function (r) {
+              return r.ok && !/text\/html/.test(r.headers.get('content-type') || '');
+            }, function () { return false; });
+          })).then(function (good) { if (good[0]) location.reload(); });
+        }
+        window.addEventListener('error', function (e) {
+          var el = e.target;
+          if (el && el.tagName === 'SCRIPT') fetchAgain(el.src);
+          if (el && el.tagName === 'LINK' && el.rel === 'stylesheet') fetchAgain(el.href);
+        }, true);
+        // A page delivered as a stylesheet can also "load" with nothing in it.
+        window.addEventListener('load', function () {
+          document.querySelectorAll('link[rel="stylesheet"]').forEach(function (l) {
+            if (l.href.indexOf(ours) !== 0) return;
+            try { if (!l.sheet || !l.sheet.cssRules.length) fetchAgain(l.href); } catch (_) { /* not readable */ }
+          });
+        });
+      })();
+    </script>
+
     <!-- Organization (site-wide) -->
     <script type="application/ld+json">
     {

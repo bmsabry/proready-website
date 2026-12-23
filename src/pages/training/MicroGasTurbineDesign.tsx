@@ -216,9 +216,9 @@ const ModuleCard = ({ module, index }: { module: (typeof MODULES)[number]; index
 
           <div className="grid md:grid-cols-2 gap-6 mt-6">
             <div>
-              <h4 className="text-xs font-mono uppercase tracking-widest text-slate-400 mb-3">
+              <h3 className="text-xs font-mono uppercase tracking-widest text-slate-400 mb-3">
                 By the end you can
-              </h4>
+              </h3>
               <ul className="space-y-2">
                 {module.objectives.map((o) => (
                   <li key={o} className="flex gap-2.5 text-sm text-slate-300">
@@ -229,9 +229,9 @@ const ModuleCard = ({ module, index }: { module: (typeof MODULES)[number]; index
               </ul>
               {module.extras.length > 0 && (
                 <>
-                  <h4 className="text-xs font-mono uppercase tracking-widest text-slate-400 mt-6 mb-3">
+                  <h3 className="text-xs font-mono uppercase tracking-widest text-slate-400 mt-6 mb-3">
                     Included with this module
-                  </h4>
+                  </h3>
                   <ul className="flex flex-wrap gap-2">
                     {module.extras.map((e) => (
                       <li
@@ -247,9 +247,9 @@ const ModuleCard = ({ module, index }: { module: (typeof MODULES)[number]; index
             </div>
 
             <div>
-              <h4 className="text-xs font-mono uppercase tracking-widest text-slate-400 mb-3">
+              <h3 className="text-xs font-mono uppercase tracking-widest text-slate-400 mb-3">
                 Topics covered
-              </h4>
+              </h3>
               <ul className="space-y-1.5">
                 {module.topics.map((t) => (
                   <li key={t} className="text-sm text-slate-400 leading-relaxed">

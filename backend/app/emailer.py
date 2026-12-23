@@ -973,6 +973,34 @@ def settlement_failed_admin_html(
     return _shell("Payments", "Bank payment failed", body)
 
 
+def payment_needs_owner_html(
+    *,
+    provider: str,
+    reference: str,
+    buyer: str,
+    item: str,
+    amount_display: str,
+    problem: str,
+    what_to_do: str,
+) -> str:
+    """Owner heads-up: money arrived and nothing was delivered for it."""
+    esc = escape_html
+    body = _p("A payment went through, but the site could not deliver what it was for.")
+    body += _kv_table(
+        [
+            ("Buyer", esc(buyer or "not stated")),
+            ("Paid for", esc(item or "not stated")),
+            ("Amount", esc(amount_display)),
+            ("Paid with", esc(provider)),
+            ("Reference", esc(reference)),
+            ("What happened", esc(problem)),
+        ],
+        size=14,
+    )
+    body += _p(f"<strong>What to do:</strong> {esc(what_to_do)}")
+    return _shell("Payments", "Payment received, nothing delivered", body)
+
+
 # -----------------------------------------------------------------------------
 # Certification
 # -----------------------------------------------------------------------------

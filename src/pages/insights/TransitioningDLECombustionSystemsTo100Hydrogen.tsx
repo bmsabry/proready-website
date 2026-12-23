@@ -61,7 +61,7 @@ const TransitioningDLECombustionSystemsTo100Hydrogen = () => {
 
           <div className="prose prose-lg prose-invert max-w-none text-slate-300 leading-relaxed space-y-10">
             <section>
-              <h3 className="text-xl md:text-2xl font-bold mb-4 text-cyan-400">1. The Physics of Hydrogen Transition: Flame Speed and Flashback Propensity</h3>
+              <h2 className="text-xl md:text-2xl font-bold mb-4 text-cyan-400">1. The Physics of Hydrogen Transition: Flame Speed and Flashback Propensity</h2>
               <p>
                 As the energy sector moves toward a hydrogen economy, the aerospace and power generation sectors face a fundamental strategic necessity: redefining the kinetic boundaries of existing gas turbine hardware. Central to this transition is the understanding of laminar flame speed (S<sub>L</sub>). For a Principal Engineer, S<sub>L</sub> is not merely a laboratory metric; it is the primary determinant of hardware safety and the "kinetic firewall" against catastrophic failure. In the transition from Natural Gas (methane) to Hydrogen, S<sub>L</sub> dictates how quickly the fuel-air mixture is consumed and, crucially, whether the flame can propagate upstream into the injection hardware, an event known as flashback.
               </p>
