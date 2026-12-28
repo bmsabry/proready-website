@@ -678,7 +678,13 @@ table auto-created by `create_all` on Render deploy):
 - `GET /api/admin/downloads` — `require_admin`; daily series, countries, referrers, recent
   100 rows. Surfaced in `/admin` → **Downloads** tab (`DownloadsTab` in AdminDashboard.tsx).
 
-**Updating the shipped app:** rebuild Pro3DWorks, replace `public/downloads/Pro3DWorks.html`,
+**Since 2026-12-28:** the HTML is over Cloudflare Pages' 25 MiB file limit, so it is stored as
+`public/downloads/Pro3DWorks.html.part1` and `.part2`, and the function
+(`functions/download/[[slug]].js`) sends them as one file. Write them with
+`node scripts/split-standalone-html.mjs <Pro3DWorks.html> <version>`; CI checks the result with
+`scripts/check-standalone-html.mjs`.
+
+**Updating the shipped app:** rebuild Pro3DWorks, split `Pro3DWorks.html` as above,
 bump the version string on `src/pages/Products.tsx`, push `main`.
 
 **IP addresses are never stored** — geo stops at city (Cloudflare edge data).

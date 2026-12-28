@@ -17,7 +17,15 @@
  *
  * /download/pro3dworks keeps working even when the API is down or cold: the
  * compiled-in fallback map below answers whenever the registry can't.
+ *
+ * /download/pro3dworks delivers the standalone Pro3DWorks.html. That file is
+ * over the 25 MiB Cloudflare Pages accepts, so public/downloads/ holds it in
+ * parts (scripts/split-standalone-html.mjs) and this function sends them one
+ * after the other. Pages answers a missing file with the home page and status
+ * 200, so the parts are checked before they are sent.
  */
+import STANDALONE_HTML from './standalone-html.json';
+
 const API_BASE = 'https://proreadyengineer-training-api-jd9a.onrender.com';
 const REGISTRY_URL = `${API_BASE}/api/products/software`;
 const REGISTRY_TTL_SECONDS = 300;
@@ -29,7 +37,7 @@ const PRO3DWORKS_VERSION = '3.2.16';
 
 // Safety net for API downtime. Registry entries win whenever it's reachable.
 const STATIC_ASSET_PATHS = {
-  pro3dworks: '/downloads/Pro3DWorks-Setup-x64.exe',
+  pro3dworks: '/downloads/Pro3DWorks.html',
   'pro3dworks-installer': '/downloads/Pro3DWorks-Setup-x64.exe',
   'pro3dworks-native-kit': '/downloads/Pro3DWorks-Windows-Native-Kit.zip',
 };
@@ -97,6 +105,55 @@ function sanitizeFilename(rawName, fallbackSlug) {
   return `${safeSlug}.bin`;
 }
 
+const STANDALONE_HTML_PATH = '/downloads/Pro3DWorks.html';
+
+async function fetchPart(env, requestUrl, path) {
+  const part = await env.ASSETS.fetch(new Request(new URL(path, requestUrl), { method: 'GET' }));
+  const isHomePage = /^text\/html/i.test(part.headers.get('Content-Type') || '');
+  if (!part.ok || !part.body || isHomePage) throw new Error('missing ' + path);
+  return part;
+}
+
+async function serveStandaloneHtml(env, requestUrl, waitUntil) {
+  const [firstPath, ...otherPaths] = STANDALONE_HTML.parts;
+  let first;
+  try {
+    first = await fetchPart(env, requestUrl, firstPath);
+  } catch (e) {
+    return new Response('This download is not available at the moment. Please try again later.', {
+      status: 503,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+    });
+  }
+  // The announced length makes the browser report a transfer that breaks off.
+  const { readable, writable } = new FixedLengthStream(STANDALONE_HTML.bytes);
+  const send = async () => {
+    try {
+      await first.body.pipeTo(writable, { preventClose: true });
+      for (const path of otherPaths) {
+        const part = await fetchPart(env, requestUrl, path);
+        await part.body.pipeTo(writable, { preventClose: true });
+      }
+      await writable.close();
+    } catch (e) {
+      await writable.abort(e).catch(() => {});
+    }
+  };
+  waitUntil(send());
+  return new Response(readable, {
+    status: 200,
+    headers: {
+      'Content-Disposition': 'attachment; filename="Pro3DWorks.html"',
+      'Content-Type': 'application/octet-stream',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Strict-Transport-Security': 'max-age=31536000',
+      'X-Frame-Options': 'SAMEORIGIN',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+    },
+  });
+}
+
 export async function onRequestGet(context) {
   const { request, env, params, waitUntil } = context;
   const cf = request.cf || {};
@@ -155,6 +212,10 @@ export async function onRequestGet(context) {
       }),
     }).catch(() => {})
   );
+
+  if (assetUrl.pathname === STANDALONE_HTML_PATH) {
+    return serveStandaloneHtml(env, requestUrl, waitUntil);
+  }
 
   const filename = sanitizeFilename(assetUrl.pathname, slug);
   try {
