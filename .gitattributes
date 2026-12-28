@@ -1,0 +1,2 @@
+# Downloads are delivered byte for byte: git must not change their line endings.
+public/downloads/** -text

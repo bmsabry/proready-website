@@ -52,3 +52,5 @@ jobs:
       - run: npm run typecheck
       - name: Pro3DWorks release notes follow the public wording rule
         run: node scripts/check-release-notes.mjs
+      - name: /download/pro3dworks delivers the standalone HTML
+        run: node scripts/check-standalone-html.mjs
