@@ -4,9 +4,9 @@
  * Renders every public route to static HTML with per-page head tags and
  * JSON-LD baked in, and generates dist/sitemap.xml.
  *
- * No _redirects file: Cloudflare Pages redirects SHADOW static assets, so a
- * catch-all rewrite would hijack the prerendered pages. Without _redirects,
- * Pages serves static assets first and falls back to /index.html (SPA mode)
+ * No catch-all rule in public/_redirects: Cloudflare Pages redirects SHADOW
+ * static assets, so it would hijack the prerendered pages. That file holds exact
+ * addresses only. For all others Pages serves static assets first and falls back to /index.html (SPA mode)
  * for unknown paths such as /admin.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';

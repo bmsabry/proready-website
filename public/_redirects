@@ -1,0 +1,7 @@
+# Exact addresses only. A redirect wins over a page or file of the same path, so a
+# rule with * here would take over the prerendered pages (see scripts/prerender.mjs).
+#
+# The older direct address of the standalone Pro3DWorks.html. The file is too large
+# for Pages; /download/pro3dworks sends it (functions/download/[[slug]].js).
+/downloads/Pro3DWorks.html /download/pro3dworks 302
+/downloads/Pro3DWorks /download/pro3dworks 302

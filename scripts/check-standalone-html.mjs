@@ -4,7 +4,8 @@
  * Runs the real download function against the files in public/, with a stand-in
  * for Cloudflare: like Pages, it answers a missing file with the home page and
  * status 200. That is how the address once handed out the home page under the
- * name Pro3DWorks.html without anything reporting an error.
+ * name Pro3DWorks.html without anything reporting an error. The older address
+ * /downloads/Pro3DWorks.html has to lead there too (public/_redirects).
  *
  *     node scripts/check-standalone-html.mjs
  */
@@ -92,5 +93,14 @@ await assert.rejects(last.arrayBuffer(), 'a download that cannot be completed br
 const installer = await download('pro3dworks-installer', { registry: null });
 assert.equal(installer.headers.get('Content-Disposition'), 'attachment; filename="Pro3DWorks-Setup-x64.exe"');
 assert.equal(sha256(Buffer.from(await installer.arrayBuffer())), sha256(readFileSync(`${ROOT}public/downloads/Pro3DWorks-Setup-x64.exe`)));
+
+// The older direct address leads to this download, and no rule takes over other pages.
+const rules = readFileSync(`${ROOT}public/_redirects`, 'utf8').split('\n')
+  .map((line) => line.trim()).filter((line) => line && !line.startsWith('#')).map((line) => line.split(/\s+/));
+for (const from of ['/downloads/Pro3DWorks.html', '/downloads/Pro3DWorks']) {
+  assert.deepEqual(rules.filter(([source]) => source === from), [[from, '/download/pro3dworks', '302']], `${from} leads to the download`);
+}
+assert.ok(rules.every(([source]) => !/[*:]/.test(source)), 'public/_redirects holds exact addresses only');
+assert.ok(rules.every(([source]) => !source.startsWith('/download/') && !manifest.parts.includes(source)), 'no rule stands in the way of the download itself');
 
 console.log(`/download/pro3dworks delivers Pro3DWorks.html v${manifest.version}, ${manifest.bytes} bytes, in ${manifest.parts.length} parts.`);

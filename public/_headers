@@ -34,19 +34,8 @@
 /products/pro3dworks/welcome/
   X-Robots-Tag: noindex, nofollow
 
-# Pro3DWorks download is a qualified offline application, not a web page.
-# Preserve the exact artifact: disable CDN HTML/email/analytics rewriting.
-# Cover both Pages' canonical extensionless route and the public .html link.
-/downloads/Pro3DWorks
-  Content-Type: application/octet-stream
-  Content-Disposition: attachment; filename="Pro3DWorks.html"
-  Cache-Control: public, no-transform
-
-/downloads/Pro3DWorks.html
-  Content-Type: application/octet-stream
-  Content-Disposition: attachment; filename="Pro3DWorks.html"
-  Cache-Control: public, no-transform
-
+# The Pro3DWorks downloads are files, not web pages: they arrive unchanged.
+# /downloads/Pro3DWorks.html is a redirect to /download/pro3dworks (_redirects).
 /downloads/Pro3DWorks-Setup-x64.exe
   Content-Type: application/octet-stream
   Content-Disposition: attachment; filename="Pro3DWorks-Setup-x64.exe"
