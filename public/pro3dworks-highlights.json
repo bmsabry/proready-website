@@ -1,6 +1,6 @@
 {
   "version": "3.2.18",
-  "released": "2026-12-28",
+  "released": "2026-12-29",
   "name": "Open zipped CAD, .stpz and compressed glTF, and choose the unit once per file",
   "summary": "Pro3DWorks v3.2.18 opens zipped models, compressed STEP and Draco or Meshopt glTF directly, asks for the unit when a file names none, and shows a ± on distances measured on faceted surfaces.",
   "highlights": [
