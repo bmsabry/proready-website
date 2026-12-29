@@ -474,20 +474,20 @@ def _seed_software_products() -> None:
             SoftwareProduct(
                 slug="pro3dworks",
                 name="Pro3DWorks",
-                asset_path="/downloads/Pro3DWorks-Setup-x64.exe",
-                latest_version="3.2.16",
+                asset_path="/downloads/Pro3DWorks.html",
+                latest_version="3.2.18",
             ),
             SoftwareProduct(
                 slug="pro3dworks-installer",
                 name="Pro3DWorks Desktop Installer (Windows x64)",
                 asset_path="/downloads/Pro3DWorks-Setup-x64.exe",
-                latest_version="3.2.16",
+                latest_version="3.2.18",
             ),
             SoftwareProduct(
                 slug="pro3dworks-native-kit",
                 name="Pro3DWorks Windows Native Kit",
                 asset_path="/downloads/Pro3DWorks-Windows-Native-Kit.zip",
-                latest_version="3.2.16",
+                latest_version="3.2.18",
             ),
         ]
         added = 0

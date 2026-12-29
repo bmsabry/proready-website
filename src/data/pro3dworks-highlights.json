@@ -1,26 +1,39 @@
 {
-  "version": "3.2.16",
-  "released": "2026-12-21",
-  "name": "STEP, STL and mesh models open directly in the Pro3DWorks desktop app",
-  "summary": "Pro3DWorks v3.2.16 opens STEP files as exact B-rep and STL, OBJ, PLY and glTF/GLB meshes directly in the installed Windows desktop app, read on your PC.",
+  "version": "3.2.18",
+  "released": "2026-12-29",
+  "name": "Open zipped CAD, .stpz and compressed glTF, and choose the unit once per file",
+  "summary": "Pro3DWorks v3.2.18 opens zipped models, compressed STEP and Draco or Meshopt glTF directly, asks for the unit when a file names none, and shows a ± on distances measured on faceted surfaces.",
   "highlights": [
     {
-      "title": "Exact STEP geometry on Windows",
-      "text": "STEP parts open in the installed desktop app through the embedded OpenCascade kernel, with true faces, edges and holes ready for measurement and section views."
+      "title": "Zipped CAD opens directly",
+      "text": "Drop a .zip that holds one model, or a compressed STEP file (.stpz), and it opens without unpacking. Colors and pictures packed with an OBJ, glTF, COLLADA or FBX model are used."
     },
     {
-      "title": "Mesh models on Windows",
-      "text": "STL, OBJ, PLY and glTF/GLB files open as models in the desktop app, so printed parts, scans and exported meshes can be checked next to your CAD."
+      "title": "Draco and Meshopt glTF",
+      "text": "Compressed glTF and GLB files from web viewers and product configurators open in the same viewer as your STEP and STL parts, with nothing else to install."
     },
     {
-      "title": "Your models stay on your PC",
-      "text": "Files are read and displayed on your computer. Opening, viewing and measuring a part uploads no geometry anywhere."
+      "title": "One question about the unit",
+      "text": "When a file does not say in which unit it was drawn, Pro3DWorks asks once: mm, cm, m or inch. Every length, area and volume then follows your answer."
+    },
+    {
+      "title": "Distances with a ± from the mesh",
+      "text": "A distance on a free-form or meshed surface carries a ± taken from its facets, so you see how closely the mesh supports the number. On free-form faces the ± is an estimate."
+    },
+    {
+      "title": "Exports ask what you want",
+      "text": "With parts hidden, the BOM export asks for the whole assembly or only the visible parts. With an exploded view, STL and GLB export ask which positions to write."
+    },
+    {
+      "title": "Cancel any import",
+      "text": "Each import shows how long it has been running and has a Cancel button. The model you already have open stays as it is."
     }
   ],
   "notes": [
     "Pro tools — including native SolidWorks and Siemens NX decoding and multi-plane section analysis — run in the Windows desktop app with an active 15-day Pro trial or Pro/Shop/Perpetual licence; the downloaded HTML file runs the Free Basic tools (plus SolidWorks saved-display previews).",
     "All CAD geometry, RFQ intake, CNC DFM, DXF screening, Release Review, PDF-to-DXF/DWG conversion and renders run on your computer; no model is uploaded.",
     "Managed offline mode ('no_external_network') provides technical egress controls and is not a claim of organizational ISO/IEC 27001 assessment.",
-    "OpenCascade / occt-import-js (LGPL-2.1) is shipped in separate relinkable desktop files alongside LICENSE.md and the third-party notices; see docs/SBOM.cdx.json."
+    "OpenCascade / occt-import-js (LGPL-2.1) is shipped in separate relinkable desktop files alongside LICENSE.md and the third-party notices; see docs/SBOM.cdx.json.",
+    "AI Engineer works with your own provider key or an AI server in your network. New set-ups start with the model gpt-6-luna, and the estimated cost is shown where the price of the model is known."
   ]
 }
